@@ -1,0 +1,79 @@
+{
+  "name": "@aicat/wechat-linux",
+  "version": "0.1.2",
+  "type": "module",
+  "files": [
+    "index.ts",
+    "prepare.ts",
+    "webox.ts"
+  ],
+  "aicat": {
+    "api": 3,
+    "id": "wechat-linux",
+    "entry": "index.ts",
+    "prepare": "prepare.ts",
+    "identityFields": [
+      "accountId"
+    ],
+    "selfField": "accountId",
+    "capabilities": {
+      "send": true,
+      "sendImage": true,
+      "getImage": {
+        "timeoutMs": 6000
+      }
+    },
+    "fields": [
+      {
+        "key": "baseUrl",
+        "label": "Webox 地址",
+        "type": "string",
+        "required": true
+      },
+      {
+        "key": "token",
+        "label": "Webox Token",
+        "type": "secret",
+        "required": true
+      },
+      {
+        "key": "sharedMediaDirectory",
+        "label": "Webox 共享媒体目录",
+        "type": "directory"
+      },
+      {
+        "key": "accountId",
+        "label": "微信账号 ID",
+        "type": "string",
+        "required": true,
+        "prepared": true
+      }
+    ],
+    "statusMessages": {
+      "zh-Hans": {
+        "WEBOX_UNREACHABLE": "无法连接 Webox，请检查地址和容器状态。",
+        "WEBOX_UNAUTHORIZED": "Webox Token 无效，请重新配置。",
+        "WEBOX_REQUEST_FAILED": "Webox 请求失败，稍后自动重试。",
+        "WECHAT_SESSION_UNAVAILABLE": "微信未登录，请在 Webox 的 noVNC 页面登录。",
+        "WECHAT_ACCOUNT_CHANGED": "Webox 登录的微信账号已变化，请重新启用。",
+        "INVALID_SAVED_CURSOR": "读取进度不可用，已暂停读取。"
+      },
+      "en": {
+        "WEBOX_UNREACHABLE": "Cannot reach Webox. Check the address and container.",
+        "WEBOX_UNAUTHORIZED": "The Webox token is invalid. Configure it again.",
+        "WEBOX_REQUEST_FAILED": "The Webox request failed. Retrying shortly.",
+        "WECHAT_SESSION_UNAVAILABLE": "WeChat is signed out. Sign in from the Webox noVNC page.",
+        "WECHAT_ACCOUNT_CHANGED": "The WeChat account in Webox changed. Enable the channel again.",
+        "INVALID_SAVED_CURSOR": "Saved progress is unavailable. Reading is paused."
+      }
+    }
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "e2e": "python3 e2e/run.py"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.4",
+    "typescript": "5.9.3"
+  }
+}

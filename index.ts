@@ -1,0 +1,177 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { accountID, call, getImage, inboxFilename, sendImage, WeboxError, type Config } from "./webox";
+
+type API = {
+  stateDirectory: string;
+  configuration: Config & { accountId: string };
+  signal: AbortSignal;
+  updateRoom(presentation: Record<string, unknown>): Promise<unknown>;
+  publish(messages: Record<string, unknown>[]): Promise<unknown>;
+  status(phase: string, error?: string): void;
+};
+
+type State = { version: 1; accountId: string; cursor: string; baseline: number };
+type Presented = { signature: string; checked: number };
+
+const REFRESH = 5 * 60 * 1000;
+
+const text = (value: unknown) => typeof value === "string" ? value.replace(/[\x00\r\n]/g, " ").trim().slice(0, 256) : "";
+
+function convert(message: any, accountId: string, baseline: number) {
+  const roomid = message.roomid;
+  const group = roomid.endsWith("@chatroom");
+  const tolist: string[] = Array.isArray(message.tolist) ? message.tolist.filter((id: unknown) => typeof id === "string" && id) : [];
+  const result: Record<string, unknown> = {
+    msgid: message.msgid,
+    from: message.from,
+    tolist,
+    roomid,
+    msgtime: message.msgtime,
+    msgtype: message.msgtype,
+    room_type: group ? "group" : "direct",
+    text: { content: "" },
+  };
+  if (message.msgtype === "text") result.text = { content: String(message.text?.content ?? "") };
+  else if (message.msgtype === "reply") {
+    result.msgtype = "text";
+    result.text = { content: String(message.reply?.title ?? "") };
+    const parent = message.reply?.parent?.msgid;
+    if (typeof parent === "string" && parent && parent.length <= 256 && parent !== message.msgid) result.reply_to = parent;
+  } else for (const key of ["image", "voice", "file", "link"]) if (message[key]) result[key] = message[key];
+  if (message.msgtype === "image" && inboxFilename(message.image?.sdkfileid)) {
+    const { sdkfileid, md5sum } = message.image;
+    const digest = typeof md5sum === "string" && /^[a-f0-9]{32}$/i.test(md5sum)
+      ? md5sum.toLowerCase()
+      : createHash("md5").update(sdkfileid).digest("hex");
+    result.image = { ...message.image, media_id: JSON.stringify([roomid, sdkfileid, digest]) };
+    result.media_status = "metadata_only";
+  }
+  if (message.from === accountId) result.self = true;
+  if (group) {
+    result.mention_status = "parsed";
+    result.mention_ids = tolist.filter((id) => id !== "notify@all");
+  }
+  if (!Number.isSafeInteger(message.msgtime) || message.msgtime < baseline) result.historical = true;
+  return result;
+}
+
+export function createChannel(api: API) {
+  const config = api.configuration;
+  const controller = new AbortController();
+  const signal = AbortSignal.any([api.signal, controller.signal]);
+  const file = path.join(api.stateDirectory, "cursor-" + createHash("sha256").update(config.accountId).digest("hex") + ".json");
+  const presented = new Map<string, Presented>();
+  let state: State;
+  let verified = false;
+  let sending = Promise.resolve();
+  let polling: Promise<void> = Promise.resolve();
+
+  function save(next: State) {
+    const temporary = file + ".next", fd = fs.openSync(temporary, "w", 0o600);
+    try { fs.writeFileSync(fd, JSON.stringify(next)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(temporary, file);
+    const directory = fs.openSync(api.stateDirectory, "r");
+    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+    state = next;
+  }
+
+  async function present(roomid: string, force: boolean) {
+    const known = presented.get(roomid);
+    if (known && !force && Date.now() - known.checked < REFRESH) return;
+    const value = await call(config, "GET", "ilink/bot/contacts?roomid=" + encodeURIComponent(roomid), undefined, signal, 10000);
+    const contact = Array.isArray(value.contacts) ? value.contacts.find((item: any) => item?.roomid === roomid) : undefined;
+    const name = text(contact?.remark) || text(contact?.nickname);
+    const presentation = { roomid, name, avatar: "", kind: roomid.endsWith("@chatroom") ? "group" : "direct" };
+    const signature = JSON.stringify(presentation);
+    if (known?.signature !== signature) await api.updateRoom(presentation);
+    presented.set(roomid, { signature, checked: Date.now() });
+  }
+
+  async function step() {
+    if (!verified) {
+      if (await accountID(config, signal) !== config.accountId) throw new WeboxError("WECHAT_ACCOUNT_CHANGED");
+      verified = true;
+    }
+    const value = await call(config, "POST", "ilink/bot/getupdates", { cursor: state.cursor }, signal, 60000);
+    api.status("connected");
+    const messages: any[] = Array.isArray(value.messages) ? value.messages : [];
+    const batch = [];
+    for (const message of messages) {
+      if (typeof message?.msgid !== "string" || !message.msgid || typeof message.roomid !== "string" || !message.roomid) continue;
+      await present(message.roomid, false);
+      batch.push(convert(message, config.accountId, state.baseline));
+    }
+    for (let i = 0; i < batch.length; i += 500) await api.publish(batch.slice(i, i + 500));
+    for (const roomid of presented.keys()) await present(roomid, false);
+    if (typeof value.cursor === "string" && value.cursor && value.cursor !== state.cursor) save({ ...state, cursor: value.cursor });
+    return messages.length > 0;
+  }
+
+  async function loop() {
+    while (!signal.aborted) {
+      let delay = 0;
+      try {
+        if (!(await step())) delay = 200;
+      } catch (error) {
+        if (signal.aborted) return;
+        const code = error instanceof WeboxError ? error.message : "WEBOX_REQUEST_FAILED";
+        if (code === "WECHAT_SESSION_UNAVAILABLE" || code === "WEBOX_UNREACHABLE") verified = false;
+        api.status("error", code);
+        delay = code === "WEBOX_UNAUTHORIZED" || code === "WECHAT_ACCOUNT_CHANGED" ? 30000 : 5000;
+      }
+      if (delay) await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delay);
+        signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+      });
+    }
+  }
+
+  return {
+    open() {
+      fs.mkdirSync(api.stateDirectory, { recursive: true, mode: 0o700 });
+      if (fs.existsSync(file)) {
+        const value = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (value?.version !== 1 || value.accountId !== config.accountId || typeof value.cursor !== "string" || !Number.isSafeInteger(value.baseline)) throw Error("INVALID_SAVED_CURSOR");
+        state = value;
+      } else save({ version: 1, accountId: config.accountId, cursor: "", baseline: Date.now() });
+      polling = loop();
+      return { opened: true };
+    },
+    async send(event: any) {
+      const data = event?.data;
+      if (event?.type !== "org.aicat.message.send.requested.v1" || typeof data?.roomid !== "string" || !data.roomid)
+        throw Error("INVALID_SEND_REQUEST");
+      const target = { msgid: typeof event.id === "string" ? event.id : "", roomid: data.roomid, tolist: [] };
+      const run = sending.then(() => {
+        if (data.msgtype === "image" && typeof data.image?.path === "string" && path.isAbsolute(data.image.path)) {
+          return sendImage(config, target, data.image.path, signal);
+        }
+        if (data.msgtype === "text" && typeof data.text?.content === "string" && data.text.content.trim() && Buffer.byteLength(data.text.content) <= 4000) {
+          return call(config, "POST", "ilink/bot/sendmessage", {
+            msgs: [{ ...target, msgtype: "text", text: { content: data.text.content } }],
+          }, signal, 28000);
+        }
+        throw new WeboxError("INVALID_SEND_REQUEST");
+      });
+      sending = run.then(() => {}, () => {});
+      try {
+        await run;
+        return { chatId: data.roomid, channel: "wechat-linux", confirmation: "webox_ui" };
+      } catch (error) {
+        throw Error(error instanceof WeboxError ? error.message : "WEBOX_REQUEST_FAILED");
+      }
+    },
+    observe() {
+      return { cursor: state?.cursor ?? "", baseline: state?.baseline ?? 0, accountId: config.accountId, rooms: presented.size };
+    },
+    getImage({ media_id, directory }: { media_id: string; directory: string }) {
+      return getImage(config, media_id, directory, signal);
+    },
+    async close() {
+      controller.abort();
+      await polling.catch(() => {});
+    },
+  };
+}
