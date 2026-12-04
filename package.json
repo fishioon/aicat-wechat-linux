@@ -19,7 +19,7 @@
     "capabilities": {
       "send": true,
       "sendImage": true,
-      "getImage": {
+      "getMedia": {
         "timeoutMs": 6000
       }
     },

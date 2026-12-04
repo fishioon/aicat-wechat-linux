@@ -105,8 +105,9 @@ export function createChannel(api: API) {
     }
     for (let i = 0; i < batch.length; i += 500) await api.publish(batch.slice(i, i + 500));
     for (const roomid of presented.keys()) await present(roomid, false);
-    if (typeof value.cursor === "string" && value.cursor && value.cursor !== state.cursor) save({ ...state, cursor: value.cursor });
-    return messages.length > 0;
+    const advanced = typeof value.cursor === "string" && Boolean(value.cursor) && value.cursor !== state.cursor;
+    if (advanced) save({ ...state, cursor: value.cursor });
+    return advanced && messages.length > 0;
   }
 
   async function loop() {
@@ -166,7 +167,7 @@ export function createChannel(api: API) {
     observe() {
       return { cursor: state?.cursor ?? "", baseline: state?.baseline ?? 0, accountId: config.accountId, rooms: presented.size };
     },
-    getImage({ media_id, directory }: { media_id: string; directory: string }) {
+    getMedia({ media_id, directory }: { media_id: string; directory: string }) {
       return getImage(config, media_id, directory, signal);
     },
     async close() {

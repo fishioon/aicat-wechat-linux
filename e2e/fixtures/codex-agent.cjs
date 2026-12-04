@@ -44,7 +44,7 @@ async function process_(thread){
   const image=content==='看引用动图' ? history.find(row=>row.msgid===message.reply_to && row.image?.media_id)
                                     : history.findLast(row=>row.image?.media_id);
   if(!image)throw new Error('missing original image reference');
-  const result=await tool('messages_get_image',{room_id:turn.room,media_id:image.image.media_id});
+  const result=await tool('messages_get_media',{room_id:turn.room,media_id:image.image.media_id});
   let reply='原图暂不可用';
   if(result?.status==='available'){
    const original=fs.readFileSync(path.join(cwd,result.path));

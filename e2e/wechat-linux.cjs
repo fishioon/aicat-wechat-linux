@@ -348,7 +348,7 @@ async function main() {
     add(PEER, PEER, "看上一张原图");
     await wait(() => webox.sends.length === 5, "on-demand image reply");
     assert.equal(webox.sends.at(-1).text, IMAGE_FILENAME + ": " + IMAGE_BYTES.toString());
-    const attachment = codexTrace().find((row) => row.name === "messages_get_image" && row.result?.status === "available").result;
+    const attachment = codexTrace().find((row) => row.name === "messages_get_media" && row.result?.status === "available").result;
     assert.equal(attachment.filename, IMAGE_FILENAME);
     assert.deepEqual(fs.readFileSync(path.join(home, "rooms", direct.id, attachment.path)), IMAGE_BYTES);
     webox.media.clear();
@@ -381,7 +381,7 @@ async function main() {
     await wait(() => history(group).some((row) => row.msgid === gifID), "group GIF stored");
     const quote = add(GROUP, "wxid_member", "看引用动图", { replyTo: gifID, tolist: [BOT] });
     await wait(() => webox.sends.at(-1)?.text === "已收到 GIF 原件", "quoted GIF reply");
-    const gifResult = codexTrace().findLast((row) => row.name === "messages_get_image" && row.result?.filename === "表情.gif").result;
+    const gifResult = codexTrace().findLast((row) => row.name === "messages_get_media" && row.result?.filename === "表情.gif").result;
     assert.equal(history(group).find((row) => row.msgid === quote).reply_to, gifID);
     assert.deepEqual(fs.readFileSync(path.join(home, "rooms", group.id, gifResult.path)), GIF_BYTES);
     assert(!("frames" in gifResult));
