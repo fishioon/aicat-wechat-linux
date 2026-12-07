@@ -3,11 +3,14 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { accountID, call, getImage, inboxFilename, sendImage, WeboxError, type Config } from "./webox";
 
+type Presentation = { roomid: string; name: string; avatar: string; kind: string };
+
 type API = {
   stateDirectory: string;
   configuration: Config & { accountId: string };
   signal: AbortSignal;
-  updateRoom(presentation: Record<string, unknown>): Promise<unknown>;
+  updateRoom(presentation: Presentation): Promise<unknown>;
+  updateRooms?(presentations: Presentation[]): Promise<unknown>;
   publish(messages: Record<string, unknown>[]): Promise<unknown>;
   status(phase: string, error?: string): void;
 };
@@ -77,16 +80,46 @@ export function createChannel(api: API) {
     state = next;
   }
 
-  async function present(roomid: string, force: boolean) {
+  async function checkContact(roomid: string) {
     const known = presented.get(roomid);
-    if (known && !force && Date.now() - known.checked < REFRESH) return;
     const value = await call(config, "GET", "ilink/bot/contacts?roomid=" + encodeURIComponent(roomid), undefined, signal, 10000);
     const contact = Array.isArray(value.contacts) ? value.contacts.find((item: any) => item?.roomid === roomid) : undefined;
     const name = text(contact?.remark) || text(contact?.nickname);
     const presentation = { roomid, name, avatar: "", kind: roomid.endsWith("@chatroom") ? "group" : "direct" };
     const signature = JSON.stringify(presentation);
-    if (known?.signature !== signature) await api.updateRoom(presentation);
+    if (known?.signature !== signature) {
+      if (api.updateRooms) return { presentation, signature };
+      await api.updateRoom(presentation);
+    }
     presented.set(roomid, { signature, checked: Date.now() });
+  }
+
+  async function refreshContacts(roomids: Iterable<string>) {
+    const now = Date.now();
+    const stale = Array.from(new Set(roomids)).filter(roomid => {
+      const previous = presented.get(roomid);
+      return !previous || now - previous.checked >= REFRESH;
+    });
+    for (let start = 0; start < stale.length; start += 64) {
+      const rooms = stale.slice(start, start + 64);
+      const changed = [];
+      let failure: PromiseRejectedResult | undefined;
+      for (let i = 0; i < rooms.length && !failure; i += 4) {
+        const results = await Promise.allSettled(rooms.slice(i, i + 4).map(checkContact));
+        for (const result of results) {
+          if (result.status === "rejected") failure ??= result;
+          else if (result.value) changed.push(result.value);
+        }
+      }
+      if (api.updateRooms && changed.length) {
+        await api.updateRooms(changed.map(item => item.presentation));
+        const checked = Date.now();
+        for (const { presentation, signature } of changed) {
+          presented.set(presentation.roomid, { signature, checked });
+        }
+      }
+      if (failure) throw failure.reason;
+    }
   }
 
   async function step() {
@@ -97,14 +130,16 @@ export function createChannel(api: API) {
     const value = await call(config, "POST", "ilink/bot/getupdates", { cursor: state.cursor }, signal, 60000);
     api.status("connected");
     const messages: any[] = Array.isArray(value.messages) ? value.messages : [];
+    const rooms = new Set<string>();
     const batch = [];
     for (const message of messages) {
       if (typeof message?.msgid !== "string" || !message.msgid || typeof message.roomid !== "string" || !message.roomid) continue;
-      await present(message.roomid, false);
+      rooms.add(message.roomid);
       batch.push(convert(message, config.accountId, state.baseline));
     }
+    await refreshContacts(rooms);
     for (let i = 0; i < batch.length; i += 500) await api.publish(batch.slice(i, i + 500));
-    for (const roomid of presented.keys()) await present(roomid, false);
+    await refreshContacts(presented.keys());
     const advanced = typeof value.cursor === "string" && Boolean(value.cursor) && value.cursor !== state.cursor;
     if (advanced) save({ ...state, cursor: value.cursor });
     return advanced && messages.length > 0;

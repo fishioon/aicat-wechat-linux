@@ -215,7 +215,8 @@ async function stop() {
 
 async function openExtension() {
   await page.locator("#nav-extensions").click();
-  await page.locator("#extension-wechat-linux").click();
+  await page.locator("#extensions-all").click();
+  await page.locator("#directory-extension-wechat-linux").click();
 }
 
 async function main() {
