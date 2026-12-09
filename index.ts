@@ -3,7 +3,8 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { accountID, call, getImage, inboxFilename, sendImage, WeboxError, type Config } from "./webox";
 
-type Presentation = { roomid: string; name: string; avatar: string; kind: string };
+type Person = { name: string; username: string; avatar: string };
+type Presentation = { roomid: string; name: string; avatar: string; kind: string; members: Record<string, Person> };
 
 type API = {
   stateDirectory: string;
@@ -20,7 +21,16 @@ type Presented = { signature: string; checked: number };
 
 const REFRESH = 5 * 60 * 1000;
 
-const text = (value: unknown) => typeof value === "string" ? value.replace(/[\x00\r\n]/g, " ").trim().slice(0, 256) : "";
+const text = (value: unknown) => typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 256) : "";
+
+function avatarURL(value: unknown) {
+  if (typeof value !== "string" || value.length > 4096) return "";
+  try {
+    const url = new URL(value);
+    if (url.protocol === "http:" && (url.hostname === "qlogo.cn" || url.hostname.endsWith(".qlogo.cn"))) url.protocol = "https:";
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : "";
+  } catch { return ""; }
+}
 
 function convert(message: any, accountId: string, baseline: number) {
   const roomid = message.roomid;
@@ -83,9 +93,15 @@ export function createChannel(api: API) {
   async function checkContact(roomid: string) {
     const known = presented.get(roomid);
     const value = await call(config, "GET", "ilink/bot/contacts?roomid=" + encodeURIComponent(roomid), undefined, signal, 10000);
-    const contact = Array.isArray(value.contacts) ? value.contacts.find((item: any) => item?.roomid === roomid) : undefined;
+    const contacts: unknown = value.contacts;
+    const contact = Array.isArray(contacts) ? contacts.find((item: unknown): item is Record<string, unknown> =>
+      typeof item === "object" && item !== null && "roomid" in item && item.roomid === roomid) : undefined;
     const name = text(contact?.remark) || text(contact?.nickname);
-    const presentation = { roomid, name, avatar: "", kind: roomid.endsWith("@chatroom") ? "group" : "direct" };
+    const kind = roomid.endsWith("@chatroom") ? "group" : "direct";
+    const avatar = avatarURL(contact?.avatar_url);
+    const members: Record<string, Person> = {};
+    if (contact && kind === "direct") members[roomid] = { name: text(contact.nickname), username: text(contact.wechat_id), avatar };
+    const presentation = { roomid, name, avatar, kind, members };
     const signature = JSON.stringify(presentation);
     if (known?.signature !== signature) {
       if (api.updateRooms) return { presentation, signature };

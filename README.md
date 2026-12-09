@@ -26,3 +26,5 @@ npm run e2e -- --aicat ../aicat
 ```
 
 E2E 构建 aicat 的 e2e 二进制，经本机 registry 安装实际包，用 Webox HTTP 协议替身与 Codex app-server 协议替身在隔离 Home 中验证完整链路；报告、日志与截图保存在 `build/`。替身不证明真实微信收发。
+
+联系人接口的 nickname、wechat_id、avatar_url 按真实发送者 ID 写入私聊 members；Room 名称继续使用完整备注，群聊不会生成个人身份。腾讯 qlogo.cn 的 HTTP 头像使用 HTTPS，其余头像仅接受 HTTPS。
