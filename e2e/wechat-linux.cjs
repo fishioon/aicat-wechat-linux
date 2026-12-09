@@ -36,7 +36,7 @@ const webox = {
   media: new Map(),
   mediaReads: [],
   contacts: {
-    [PEER]: { remark: "webox.小明", nickname: "Xiao Ming" },
+    [PEER]: { remark: "webox.小明", nickname: "Xiao Ming", wechat_id: "xiaoming", avatar_url: "https://example.com/avatar.jpg" },
     [GROUP]: { remark: "webox.项目群", nickname: "项目讨论" },
   },
 };
@@ -285,6 +285,7 @@ async function main() {
 
     const direct = await wait(() => roomOf(PEER), "direct Room");
     await wait(async () => (await roomOf(PEER)).presentation.name === "webox.小明", "full contact remark");
+    assert.deepEqual((await roomOf(PEER)).presentation.members[PEER], { name: "Xiao Ming", username: "xiaoming", avatar: "https://example.com/avatar.jpg" });
     const first = history(direct).find((row) => row.msgid === historical);
     assert(first && first.historical === true && first.room_type === "direct");
     assert.equal((await roomOf(PEER)).presentation.kind, "direct");
@@ -301,11 +302,17 @@ async function main() {
     await pause(1500);
     assert.equal(webox.sends.length, 1);
     assert(history(direct).some((row) => row.msgid === hello && !row.self && !row.historical));
+    const started = codexTrace().find(row => row.method === "thread/start");
+    const headers = Object.fromEntries(Object.entries(started.params.config).filter(([key]) => key.startsWith("mcp_servers.aicat.http_headers.")).map(([key,value]) => [key.slice("mcp_servers.aicat.http_headers.".length), value]));
+    assert.equal(headers["X-Aicat-Peer"], PEER);
+    assert.deepEqual(JSON.parse(Buffer.from(headers["X-Aicat-Peer-Profile"], "base64url")), { name: "Xiao Ming", username: "xiaoming", avatar: "https://example.com/avatar.jpg" });
+    fs.writeFileSync(path.join(root, "identity-headers.json"), JSON.stringify(headers, null, 2));
     check("whole chain: Webox message reaches the Room, the chat trigger starts Agent, Agent calls aicat MCP messages_send and the package sends through Webox; the self echo is stored and does not retrigger");
 
     add(GROUP, "wxid_member", "群里普通消息");
     const group = await wait(() => roomOf(GROUP), "group Room");
     await wait(async () => (await roomOf(GROUP)).presentation.name === "webox.项目群", "full group remark");
+    assert.equal(Object.keys((await roomOf(GROUP)).presentation.members ?? {}).length, 0);
     await rpc("UpdateRoomSettings", [group.id, { ...group.settings, automatic: true }]);
     const everyone = add(GROUP, "wxid_member", "@所有人 通知", { tolist: ["notify@all"] });
     const all = await wait(() => history(group).find((row) => row.msgid === everyone), "group-wide mention metadata");
