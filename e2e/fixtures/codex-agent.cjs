@@ -34,8 +34,8 @@ async function process_(thread){
   const image=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aP2sAAAAASUVORK5CYII=','base64');
   fs.writeFileSync(path.join(cwd,'回复.png'),image);
   fs.symlinkSync(path.join(root,'outside.png'),path.join(cwd,'越界.png'));
-  await tool('messages_send',{target_room_id:turn.room,image:{path:'越界.png'}});
-  await tool('messages_send',{target_room_id:turn.room,image:{path:'回复.png'}});
+  await tool('messages_send',{target_room_id:turn.room,file:{path:'越界.png'}});
+  await tool('messages_send',{target_room_id:turn.room,file:{path:'回复.png'}});
   return finish(thread);
  }
  if(content==='看上一张原图'||content==='看引用动图'){

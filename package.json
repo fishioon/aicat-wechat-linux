@@ -1,26 +1,24 @@
 {
   "name": "@aicat/wechat-linux",
-  "version": "0.1.2",
+  "version": "0.1.6",
   "type": "module",
   "files": [
     "index.ts",
-    "prepare.ts",
     "webox.ts"
   ],
   "aicat": {
     "api": 3,
     "id": "wechat-linux",
     "entry": "index.ts",
-    "prepare": "prepare.ts",
     "identityFields": [
       "accountId"
     ],
     "selfField": "accountId",
     "capabilities": {
       "send": true,
-      "sendImage": true,
+      "sendFile": true,
       "getMedia": {
-        "timeoutMs": 6000
+        "timeoutMs": 23000
       }
     },
     "fields": [

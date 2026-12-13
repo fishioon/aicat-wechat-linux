@@ -13,6 +13,12 @@ const root = path.resolve(process.argv[4] || "build/wechat-linux-" + Date.now())
 fs.mkdirSync(root, { recursive: true, mode: 0o700 });
 const home = path.join(root, "home");
 fs.mkdirSync(home, { mode: 0o700 });
+fs.writeFileSync(path.join(home, "providers.json"), JSON.stringify({ providers: [
+  { id: "fixture", name: "Channel fixture", baseUrl: "http://127.0.0.1:1/v1", key: "fixture-key" },
+] }), { mode: 0o600 });
+fs.writeFileSync(path.join(home, "provider-models.json"), JSON.stringify({
+  fixture: { models: [{ id: "fixture" }], syncedAt: new Date().toISOString() },
+}));
 const statusMessages = JSON.parse(fs.readFileSync("package.json", "utf8")).aicat.statusMessages;
 
 const TOKEN = "webox-fixture-token-7d1f";
@@ -31,6 +37,8 @@ const webox = {
   account: BOT,
   session: true,
   sequence: 1788000000000,
+  accountQueries: 0,
+  userInfoGate: undefined,
   messages: [],
   sends: [],
   media: new Map(),
@@ -45,7 +53,7 @@ const report = {
   command: process.argv.join(" "),
   binarySHA256: createHash("sha256").update(fs.readFileSync(binary)).digest("hex"),
   checks: [],
-  coverage: "Actual NPM package installed through the headless desktop UI; real Bun channel host, prepare, Room storage, Codex app-server protocol fixture and authenticated aicat MCP; Webox replaced by an HTTP protocol fixture. No live WeChat account or real delivery.",
+  coverage: "Actual NPM package installed through the headless desktop UI; real Bun channel host, open/close lifecycle, Room storage, Codex app-server protocol fixture and authenticated aicat MCP; Webox replaced by an HTTP protocol fixture. No live WeChat account or real delivery.",
 };
 const errors = [];
 let proc, browser, page, preview, rpcToken, port, run = 0;
@@ -92,6 +100,7 @@ function weboxServer() {
         const account = url.searchParams.get("account_id");
         webox.mediaReads.push({ room, file, account });
         if (!webox.session || account !== webox.account) return reply(409, { error: "Unavailable" });
+        if (file?.includes(".preview-")) await pause(6500);
         const data = webox.media.get(room + "/" + file);
         if (!data) return reply(404, { error: "Unavailable" });
         trace({ method: request.method, path: url.pathname + url.search, status: 200, bytes: data.length });
@@ -100,7 +109,11 @@ function weboxServer() {
         return;
       }
       if (!webox.session) return reply(200, { ret: -14, errcode: -14, messages: [], cursor: "" });
-      if (url.pathname === "/ilink/bot/userinfo") return reply(200, { ret: 0, account_id: webox.account, wechat_id: webox.account });
+      if (url.pathname === "/ilink/bot/userinfo") {
+        webox.accountQueries++;
+        await webox.userInfoGate;
+        return reply(200, { ret: 0, account_id: webox.account, wechat_id: webox.account });
+      }
       if (url.pathname === "/ilink/bot/contacts") {
         const roomid = url.searchParams.get("roomid");
         const contact = webox.contacts[roomid];
@@ -122,8 +135,8 @@ function weboxServer() {
         const msgs = JSON.parse(body).msgs;
         assert.equal(msgs.length, 1);
         assert.deepEqual(msgs[0].tolist, []);
-        if (msgs[0].msgtype === "image") {
-          const { roomid, image: { sdkfileid } } = msgs[0];
+        if (msgs[0].msgtype === "file") {
+          const { roomid, file: { sdkfileid } } = msgs[0];
           assert.match(sdkfileid, /^outbox\/aicat-[a-zA-Z0-9]+\/回复\.png$/);
           const staged = path.join(shared, "rooms", roomid, sdkfileid);
           assert.deepEqual(fs.readFileSync(staged), REPLY_IMAGE);
@@ -250,7 +263,7 @@ async function main() {
     assert.equal(await settings.locator("#channel-accountId").getAttribute("placeholder"), "启用时自动获取");
     assert.equal(await settings.locator("#channel-accountId").getAttribute("required"), null);
     await page.screenshot({ path: path.join(root, "settings-empty.png"), fullPage: true });
-    check("installed package shows Webox address and token as required entries; the account ID filled by prepare sits in collapsed advanced settings and is not required to save");
+    check("installed package shows Webox address and token as required entries; the account ID filled by open sits in collapsed advanced settings and is not required to save");
 
     const historical = add(PEER, PEER, "一小时前的历史消息", { age: 3600_000 });
     await settings.locator("#channel-baseUrl").fill(baseUrl);
@@ -274,14 +287,28 @@ async function main() {
     await assert.rejects(rpc("SetExtensionEnabled", ["wechat-linux", true]), /微信未登录/);
     assert.equal((await extension()).enabled, false);
     assert(!JSON.stringify((await rpc("ReadExtensionConfig", ["wechat-linux"])).settings ?? {}).includes(BOT));
-    check("prepare failures for a wrong token or a signed-out WeChat keep the channel disabled with readable reasons and no account ID");
+    check("open failures for a wrong token or a signed-out WeChat keep the channel disabled with readable reasons and no account ID");
 
     webox.session = true;
-    await page.locator("#feature-wechat-linux").click();
-    await wait(async () => (await channel()).phase === "connected", "connected");
+    const beforeOpen = webox.accountQueries;
+    const configFile = path.join(home, "aicat.yaml");
+    const beforeEnable = fs.readFileSync(configFile, "utf8");
+    let releaseInfo;
+    webox.userInfoGate = new Promise(resolve => { releaseInfo = resolve; });
+    try {
+      await page.locator("#feature-wechat-linux").click();
+      await wait(() => webox.accountQueries > beforeOpen, "open waits for Webox userinfo");
+      assert.equal(fs.readFileSync(configFile, "utf8"), beforeEnable);
+    } finally {
+      releaseInfo();
+      webox.userInfoGate = undefined;
+    }
+    await wait(async () => (await channel()).phase === "connected" && (await extension()).enabled, "connected and enabled");
     assert.equal((await rpc("ReadExtensionConfig", ["wechat-linux"])).settings.accountId, BOT);
     assert.equal(await settings.locator("#channel-accountId").inputValue(), BOT);
-    check("enabling runs the package prepare without any native capability and fills the account ID from Webox userinfo");
+    assert.equal((await extension()).enabled, true);
+    assert.equal(webox.accountQueries, beforeOpen + 1);
+    check("the first open keeps the channel disabled while Webox userinfo is pending, queries once and enables after binding the account");
 
     const direct = await wait(() => roomOf(PEER), "direct Room");
     await wait(async () => (await roomOf(PEER)).presentation.name === "webox.小明", "full contact remark");
@@ -292,7 +319,7 @@ async function main() {
     assert(!codexTrace().some((row) => row.method === "turn/start"));
     check("existing Webox history enters the Room as historical without starting Agent; the Room name keeps the full WeChat remark");
 
-    await rpc("UpdateRoomSettings", [direct.id, { ...direct.settings, automatic: true }]);
+    await rpc("UpdateRoomSettings", [direct.id, { ...direct.settings, automatic: true, model: "fixture/fixture" }]);
     const hello = add(PEER, PEER, "你好");
     await wait(() => webox.sends.length === 1, "first reply");
     assert.deepEqual(webox.sends[0], { roomid: PEER, text: "自动回复 你好" });
@@ -313,7 +340,7 @@ async function main() {
     const group = await wait(() => roomOf(GROUP), "group Room");
     await wait(async () => (await roomOf(GROUP)).presentation.name === "webox.项目群", "full group remark");
     assert.equal(Object.keys((await roomOf(GROUP)).presentation.members ?? {}).length, 0);
-    await rpc("UpdateRoomSettings", [group.id, { ...group.settings, automatic: true }]);
+    await rpc("UpdateRoomSettings", [group.id, { ...group.settings, automatic: true, model: "fixture/fixture" }]);
     const everyone = add(GROUP, "wxid_member", "@所有人 通知", { tolist: ["notify@all"] });
     const all = await wait(() => history(group).find((row) => row.msgid === everyone), "group-wide mention metadata");
     assert.equal(all.text.content, "@所有人 通知");
@@ -383,6 +410,16 @@ async function main() {
     assert.deepEqual(fs.readFileSync(path.join(home, "rooms", direct.id, "回复.png")), REPLY_IMAGE);
     check("Agent sends one native image using only the Webox Room outbox path; the target receives a self echo and the host rejects a symlink to an image outside the Room");
 
+    const lateFile = "inbox/1c64ab85b8aa74acc8ee9831f52ad301.preview-1700000000123.jpg";
+    const delayed = add(GROUP, "wxid_member", "", { image: { sdkfileid: lateFile } });
+    await wait(() => history(group).some((row) => row.msgid === delayed), "delayed group image");
+    assert(!webox.mediaReads.some((row) => row.file === lateFile));
+    webox.media.set(GROUP + "/" + lateFile, IMAGE_BYTES);
+    add(GROUP, "wxid_member", "看上一张原图", { replyTo: delayed, tolist: [BOT] });
+    await wait(() => webox.sends.at(-1)?.text === path.basename(lateFile) + ": " + IMAGE_BYTES.toString(), "group reply after a delayed download");
+    assert.equal(webox.mediaReads.filter((row) => row.file === lateFile).length, 1);
+    check("group image stays passive until an explicit mention, then waits past the previous six-second deadline and replies with the downloaded image");
+
     const gifFile = "inbox/表情.gif";
     webox.media.set(GROUP + "/" + gifFile, GIF_BYTES);
     const gifID = add(GROUP, "wxid_member", "", { image: { sdkfileid: gifFile } });
@@ -408,15 +445,24 @@ async function main() {
     assert(!history(await roomOf(PEER, direct.source)).some((row) => row.msgid === blocked));
     check("a signed-out WeChat shows the package status message; after Webox switches accounts the channel stops reading with an account-changed error");
 
+    await stop();
+    await start();
+    await openExtension();
+    await wait(async () => (await channel()).error?.includes("WECHAT_ACCOUNT_CHANGED"), "restored account mismatch");
+    assert.equal((await extension()).enabled, true);
+    assert.equal((await rpc("ReadExtensionConfig", ["wechat-linux"])).settings.accountId, BOT);
+    assert(!(await rooms()).some((room) => room.conversation === PEER && room.source !== direct.source));
+    check("background reopen keeps the saved account and creates no Room for the newly logged-in Webox account");
+
     await page.locator("#feature-wechat-linux").click();
     await wait(async () => !(await extension()).enabled, "disabled");
     await page.locator("#feature-wechat-linux").click();
     await wait(async () => (await channel()).phase === "connected", "reenabled");
     assert.equal((await rpc("ReadExtensionConfig", ["wechat-linux"])).settings.accountId, "wxid_second");
     const second = await wait(async () => (await rooms()).find((room) => room.conversation === PEER && room.source !== direct.source), "new account Room");
-    assert(history(second).some((row) => row.msgid === blocked));
+    await wait(() => history(second).some((row) => row.msgid === blocked), "new account history includes the second page");
     assert(await roomOf(PEER, direct.source));
-    check("re-enabling binds the new Webox account through prepare; its messages go to a separate Room and the old account's Room stays intact");
+    check("re-enabling binds the new Webox account through open; its messages go to a separate Room and the old account's Room stays intact");
 
     for (const file of [path.join(home, "aicat.yaml"), ...fs.readdirSync(root).filter((name) => name.startsWith("app-")).map((name) => path.join(root, name)), path.join(home, "logs/aicat.log")])
       assert(!fs.readFileSync(file, "utf8").includes(TOKEN), file);

@@ -1,17 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { accountID, call, getImage, inboxFilename, sendImage, WeboxError, type Config } from "./webox";
+import { accountID, call, getImage, inboxFilename, sendFile, WeboxError, type Config } from "./webox";
 
 type Person = { name: string; username: string; avatar: string };
 type Presentation = { roomid: string; name: string; avatar: string; kind: string; members: Record<string, Person> };
 
 type API = {
   stateDirectory: string;
-  configuration: Config & { accountId: string };
+  userInitiated: boolean;
+  configuration: Config & { accountId?: string };
   signal: AbortSignal;
-  updateRoom(presentation: Presentation): Promise<unknown>;
-  updateRooms?(presentations: Presentation[]): Promise<unknown>;
+  updateRooms(presentations: Presentation[]): Promise<unknown>;
   publish(messages: Record<string, unknown>[]): Promise<unknown>;
   status(phase: string, error?: string): void;
 };
@@ -71,10 +71,15 @@ function convert(message: any, accountId: string, baseline: number) {
 }
 
 export function createChannel(api: API) {
-  const config = api.configuration;
+  const config = {
+    ...api.configuration,
+    baseUrl: api.configuration.baseUrl?.trim(),
+    token: api.configuration.token?.trim(),
+    accountId: "",
+  };
   const controller = new AbortController();
   const signal = AbortSignal.any([api.signal, controller.signal]);
-  const file = path.join(api.stateDirectory, "cursor-" + createHash("sha256").update(config.accountId).digest("hex") + ".json");
+  let file: string;
   const presented = new Map<string, Presented>();
   let state: State;
   let verified = false;
@@ -104,8 +109,7 @@ export function createChannel(api: API) {
     const presentation = { roomid, name, avatar, kind, members };
     const signature = JSON.stringify(presentation);
     if (known?.signature !== signature) {
-      if (api.updateRooms) return { presentation, signature };
-      await api.updateRoom(presentation);
+      return { presentation, signature };
     }
     presented.set(roomid, { signature, checked: Date.now() });
   }
@@ -127,7 +131,7 @@ export function createChannel(api: API) {
           else if (result.value) changed.push(result.value);
         }
       }
-      if (api.updateRooms && changed.length) {
+      if (changed.length) {
         await api.updateRooms(changed.map(item => item.presentation));
         const checked = Date.now();
         for (const { presentation, signature } of changed) {
@@ -181,15 +185,33 @@ export function createChannel(api: API) {
   }
 
   return {
-    open() {
+    async open() {
+      if (!config.baseUrl || !config.token) throw Error("请先填写并保存 Webox 地址和 Token");
+      try {
+        config.accountId = await accountID(config, signal);
+      } catch (error) {
+        if (!(error instanceof WeboxError)) throw error;
+        const reasons: Record<string, string> = {
+          WEBOX_UNREACHABLE: "无法连接 Webox，请检查地址和容器状态",
+          WEBOX_UNAUTHORIZED: "Webox Token 无效，请检查后重试",
+          WECHAT_SESSION_UNAVAILABLE: "微信未登录，请先在 Webox 的 noVNC 页面登录",
+          WEBOX_REQUEST_FAILED: "Webox 未返回当前微信账号",
+        };
+        throw Error(reasons[error.message] ?? error.message);
+      }
+      if (!api.userInitiated && config.accountId !== api.configuration.accountId) {
+        throw new WeboxError("WECHAT_ACCOUNT_CHANGED");
+      }
+      file = path.join(api.stateDirectory, "cursor-" + createHash("sha256").update(config.accountId).digest("hex") + ".json");
       fs.mkdirSync(api.stateDirectory, { recursive: true, mode: 0o700 });
       if (fs.existsSync(file)) {
         const value = JSON.parse(fs.readFileSync(file, "utf8"));
         if (value?.version !== 1 || value.accountId !== config.accountId || typeof value.cursor !== "string" || !Number.isSafeInteger(value.baseline)) throw Error("INVALID_SAVED_CURSOR");
         state = value;
       } else save({ version: 1, accountId: config.accountId, cursor: "", baseline: Date.now() });
+      verified = true;
       polling = loop();
-      return { opened: true };
+      return { values: { accountId: config.accountId } };
     },
     async send(event: any) {
       const data = event?.data;
@@ -197,8 +219,8 @@ export function createChannel(api: API) {
         throw Error("INVALID_SEND_REQUEST");
       const target = { msgid: typeof event.id === "string" ? event.id : "", roomid: data.roomid, tolist: [] };
       const run = sending.then(() => {
-        if (data.msgtype === "image" && typeof data.image?.path === "string" && path.isAbsolute(data.image.path)) {
-          return sendImage(config, target, data.image.path, signal);
+        if (data.msgtype === "file" && typeof data.file?.path === "string" && path.isAbsolute(data.file.path)) {
+          return sendFile(config, target, data.file.path, signal);
         }
         if (data.msgtype === "text" && typeof data.text?.content === "string" && data.text.content.trim() && Buffer.byteLength(data.text.content) <= 4000) {
           return call(config, "POST", "ilink/bot/sendmessage", {
@@ -214,9 +236,6 @@ export function createChannel(api: API) {
       } catch (error) {
         throw Error(error instanceof WeboxError ? error.message : "WEBOX_REQUEST_FAILED");
       }
-    },
-    observe() {
-      return { cursor: state?.cursor ?? "", baseline: state?.baseline ?? 0, accountId: config.accountId, rooms: presented.size };
     },
     getMedia({ media_id, directory }: { media_id: string; directory: string }) {
       return getImage(config, media_id, directory, signal);

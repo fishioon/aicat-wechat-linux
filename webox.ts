@@ -52,8 +52,8 @@ export async function accountID(config: Config, signal: AbortSignal) {
   if (typeof value.account_id !== "string" || !value.account_id.trim() || /[\r\n\0]/.test(value.account_id)) throw new WeboxError("WEBOX_REQUEST_FAILED");
   return value.account_id as string;
 }
-export async function sendImage(config: Config & { accountId: string },
-  target: { msgid: string; roomid: string; tolist: unknown[] }, imagePath: string, signal: AbortSignal) {
+export async function sendFile(config: Config & { accountId: string },
+  target: { msgid: string; roomid: string; tolist: unknown[] }, filePath: string, signal: AbortSignal) {
   const { sharedMediaDirectory } = config;
   if (!sharedMediaDirectory || !path.isAbsolute(sharedMediaDirectory))
     throw new WeboxError("WEBOX_SHARED_MEDIA_UNAVAILABLE");
@@ -71,12 +71,12 @@ export async function sendImage(config: Config & { accountId: string },
       if (!fs.lstatSync(directory).isDirectory()) throw Error("INVALID_SHARED_MEDIA_DIRECTORY");
     }
     stage = fs.mkdtempSync(path.join(directory, "aicat-"));
-    const filename = path.basename(imagePath);
-    fs.copyFileSync(imagePath, path.join(stage, filename), fs.constants.COPYFILE_EXCL);
+    const filename = path.basename(filePath);
+    fs.copyFileSync(filePath, path.join(stage, filename), fs.constants.COPYFILE_EXCL);
     const response = await call(config, "POST", "ilink/bot/sendmessage", {
       msgs: [{
-        ...target, msgtype: "image",
-        image: { sdkfileid: ["outbox", path.basename(stage), filename].join("/") },
+        ...target, msgtype: "file",
+        file: { sdkfileid: ["outbox", path.basename(stage), filename].join("/") },
       }],
     }, signal, 18000);
     if (response.client_msg_id !== target.msgid) throw new WeboxError("WEBOX_REQUEST_FAILED");
@@ -105,7 +105,7 @@ export async function getImage(config: Config & { accountId: string }, mediaID: 
   if (typeof roomid !== "string" || !roomid || !filename || typeof md5sum !== "string" || !/^[a-f0-9]{32}$/.test(md5sum))
     throw new WeboxError("INVALID_MEDIA_ID");
   const query = new URLSearchParams({ roomid, sdkfileid, account_id: config.accountId });
-  const response = await request(config, "GET", "ilink/bot/media?" + query, undefined, signal, 4500, "error");
+  const response = await request(config, "GET", "ilink/bot/media?" + query, undefined, signal, 21500, "error");
   if (response.status === 404) {
     await response.body?.cancel();
     return null;
