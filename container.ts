@@ -122,6 +122,7 @@ export class WechatContainer {
     options?: { stdin?: string; signal?: AbortSignal; timeoutMs?: number },
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     options?.signal?.throwIfAborted();
+    if (!Bun.which(this.bin)) throw Error("CONTAINER_INSPECT_FAILED");
     const proc = Bun.spawn([this.bin, ...args], {
       env: { ...process.env, HOME: this.hostHome },
       stdin: options?.stdin !== undefined ? new TextEncoder().encode(options.stdin) : "ignore",

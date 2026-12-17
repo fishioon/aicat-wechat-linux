@@ -31,19 +31,23 @@
         "key": "image",
         "label": "微信容器镜像",
         "type": "string",
-        "required": false
+        "required": false,
+        "placeholder": "aicat-wechat-linux:dev"
       },
       {
         "key": "vncPort",
         "label": "noVNC 端口",
         "type": "string",
-        "required": false
+        "required": false,
+        "placeholder": "6080",
+        "input": "port"
       },
       {
         "key": "containerName",
         "label": "容器名称",
         "type": "string",
-        "required": false
+        "required": false,
+        "placeholder": "aicat-wechat-linux"
       },
       {
         "key": "accountId",
@@ -64,7 +68,10 @@
         "WECHAT_READ_FAILED": "读取微信本地数据库失败，稍后自动重试。",
         "DB_PROXY_SOCKET_UNSAFE": "数据库代理的本机通信目录不可用，请检查目录所有者和权限。",
         "DB_PROXY_UNAVAILABLE": "容器内数据库读取代理未就绪，稍后自动重试。",
-        "INVALID_SAVED_CURSOR": "读取进度不可用，已暂停读取。"
+        "INVALID_SAVED_CURSOR": "读取进度不可用，已暂停读取。",
+        "SETUP": "先启动 Apple container 服务并构建微信镜像，再启用插件。首次使用时，按提示在本机浏览器扫码登录，然后重新启用。",
+        "CONNECTED": "给要接入的联系人或群聊设置以 webox. 开头的备注，例如 webox.项目组。",
+        "INVALID_VNC_PORT": "请填写 1 到 65535 之间的 noVNC 端口，或留空使用默认端口。"
       },
       "en": {
         "CONTAINER_INSPECT_FAILED": "Cannot determine the WeChat container state. Check the Apple container service.",
@@ -76,7 +83,10 @@
         "WECHAT_READ_FAILED": "Failed to read local WeChat database. Retrying shortly.",
         "DB_PROXY_SOCKET_UNSAFE": "Check ownership and permissions of the database proxy socket directory.",
         "DB_PROXY_UNAVAILABLE": "Container database proxy is not ready. Retrying shortly.",
-        "INVALID_SAVED_CURSOR": "Saved progress is unavailable. Reading is paused."
+        "INVALID_SAVED_CURSOR": "Saved progress is unavailable. Reading is paused.",
+        "SETUP": "Start Apple container and build the WeChat image before enabling. On first use, follow the prompt to scan the QR code in your local browser, then enable again.",
+        "CONNECTED": "Set a remark starting with webox. for each contact or group to include, for example webox.team.",
+        "INVALID_VNC_PORT": "Enter a noVNC port from 1 to 65535 or leave it blank for the default."
       }
     }
   },

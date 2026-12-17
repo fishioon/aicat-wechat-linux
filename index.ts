@@ -85,12 +85,14 @@ function readExistingKeyFile(keyFilePath: string): KeyFile | null {
 }
 
 function parsePort(value: unknown): number | undefined {
-  const n = Number(value);
-  return Number.isInteger(n) && n > 0 && n < 65536 ? n : undefined;
+  const text = String(value ?? "").trim();
+  if (!text) return undefined;
+  if (!/^\d{1,5}$/.test(text) || Number(text) < 1 || Number(text) > 65535) throw Error("INVALID_VNC_PORT");
+  return Number(text);
 }
 
 export function createChannel(api: API) {
-  const vncPort = parsePort(api.configuration.vncPort) ?? 6080;
+  const vncPort = parsePort(api.configuration.vncPort);
   const runtimeDir = path.join(api.stateDirectory, "runtime");
   const keyFilePath = path.join(api.stateDirectory, "wechat.key");
 
