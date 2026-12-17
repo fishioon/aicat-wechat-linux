@@ -1,10 +1,15 @@
 {
   "name": "@aicat/wechat-linux",
-  "version": "0.1.6",
+  "version": "0.2.1",
   "type": "module",
   "files": [
     "index.ts",
-    "webox.ts"
+    "container.ts",
+    "db-proxy.ts",
+    "key-store.ts",
+    "source.ts",
+    "media.ts",
+    "guest/"
   ],
   "aicat": {
     "api": 3,
@@ -23,21 +28,22 @@
     },
     "fields": [
       {
-        "key": "baseUrl",
-        "label": "Webox 地址",
+        "key": "image",
+        "label": "微信容器镜像",
         "type": "string",
-        "required": true
+        "required": false
       },
       {
-        "key": "token",
-        "label": "Webox Token",
-        "type": "secret",
-        "required": true
+        "key": "vncPort",
+        "label": "noVNC 端口",
+        "type": "string",
+        "required": false
       },
       {
-        "key": "sharedMediaDirectory",
-        "label": "Webox 共享媒体目录",
-        "type": "directory"
+        "key": "containerName",
+        "label": "容器名称",
+        "type": "string",
+        "required": false
       },
       {
         "key": "accountId",
@@ -49,19 +55,27 @@
     ],
     "statusMessages": {
       "zh-Hans": {
-        "WEBOX_UNREACHABLE": "无法连接 Webox，请检查地址和容器状态。",
-        "WEBOX_UNAUTHORIZED": "Webox Token 无效，请重新配置。",
-        "WEBOX_REQUEST_FAILED": "Webox 请求失败，稍后自动重试。",
-        "WECHAT_SESSION_UNAVAILABLE": "微信未登录，请在 Webox 的 noVNC 页面登录。",
-        "WECHAT_ACCOUNT_CHANGED": "Webox 登录的微信账号已变化，请重新启用。",
+        "CONTAINER_INSPECT_FAILED": "无法确认微信容器状态，请检查 Apple container 服务。",
+        "CONTAINER_CONFIG_MISMATCH": "同名容器与微信渠道配置不符，请检查容器名、镜像、数据目录和端口。",
+        "CONTAINER_STOP_FAILED": "无法停止微信容器，请检查 Apple container 服务。",
+        "CONTAINER_START_FAILED": "无法启动 Linux 微信容器，请检查 Apple container 服务与镜像。",
+        "WECHAT_SESSION_UNAVAILABLE": "微信未登录，请在 noVNC 页面扫码登录。",
+        "WECHAT_ACCOUNT_CHANGED": "登录的微信账号已变化，请重新启用。",
+        "WECHAT_READ_FAILED": "读取微信本地数据库失败，稍后自动重试。",
+        "DB_PROXY_SOCKET_UNSAFE": "数据库代理的本机通信目录不可用，请检查目录所有者和权限。",
+        "DB_PROXY_UNAVAILABLE": "容器内数据库读取代理未就绪，稍后自动重试。",
         "INVALID_SAVED_CURSOR": "读取进度不可用，已暂停读取。"
       },
       "en": {
-        "WEBOX_UNREACHABLE": "Cannot reach Webox. Check the address and container.",
-        "WEBOX_UNAUTHORIZED": "The Webox token is invalid. Configure it again.",
-        "WEBOX_REQUEST_FAILED": "The Webox request failed. Retrying shortly.",
-        "WECHAT_SESSION_UNAVAILABLE": "WeChat is signed out. Sign in from the Webox noVNC page.",
-        "WECHAT_ACCOUNT_CHANGED": "The WeChat account in Webox changed. Enable the channel again.",
+        "CONTAINER_INSPECT_FAILED": "Cannot determine the WeChat container state. Check the Apple container service.",
+        "CONTAINER_CONFIG_MISMATCH": "The existing container does not match this channel. Check its name, image, data directory and port.",
+        "CONTAINER_STOP_FAILED": "Cannot stop the WeChat container. Check the Apple container service.",
+        "CONTAINER_START_FAILED": "Cannot start Linux WeChat container. Check Apple container service and image.",
+        "WECHAT_SESSION_UNAVAILABLE": "WeChat is signed out. Sign in from the noVNC page.",
+        "WECHAT_ACCOUNT_CHANGED": "The WeChat account changed. Enable the channel again.",
+        "WECHAT_READ_FAILED": "Failed to read local WeChat database. Retrying shortly.",
+        "DB_PROXY_SOCKET_UNSAFE": "Check ownership and permissions of the database proxy socket directory.",
+        "DB_PROXY_UNAVAILABLE": "Container database proxy is not ready. Retrying shortly.",
         "INVALID_SAVED_CURSOR": "Saved progress is unavailable. Reading is paused."
       }
     }

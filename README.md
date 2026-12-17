@@ -1,30 +1,34 @@
 # aicat Linux 微信渠道
 
-`@aicat/wechat-linux` 把 [Webox](https://github.com/netcat-ai/webox) 中运行的 Linux 微信接入 aicat：Webox 读取微信本地数据库并通过微信界面发送，本扩展按 Webox 游标拉取消息提交到 aicat Room，并在 Agent 显式调用 `messages_send` 时经 Webox 回复文本或原文件。
+`@aicat/wechat-linux` 通过 Apple container 运行 Linux 微信。容器内的只读数据库代理通过本机 Unix Socket 提供查询，发送脚本在容器内操作微信界面。
 
 ## 使用
 
-1. 按 Webox 说明启动容器，在 noVNC 页面登录微信。
-2. 在微信中给需要接入的联系人或群聊设置以 `webox.` 开头的备注，例如 `webox.客户A`。aicat 使用完整备注作为 Room 的默认显示名。
-3. aicat → 扩展 → Linux 微信，安装后填写 Webox 地址（如 `http://127.0.0.1:38080`）与 Token（Webox 状态目录下的 `weagent/api-token`），保存并启用。打开渠道时，插件向 Webox 查询当前登录账号，恢复该账号的游标并在返回值中交回账号 ID。宿主据此绑定之后，第一条消息才会送入 Room。首次打开失败时渠道保持停用；停用时终止轮询并保留游标。应用重启时复核上次绑定的账号；Webox 已换号时，手动停用并重新启用即可绑定新账号。
-4. 在「消息」Room 管理页为对应 Room 开启自动处理。
+1. 准备 Apple container 和本仓库构建的微信镜像。默认镜像名为 `aicat-wechat-linux:dev`。安装包仅用于构建镜像，不随 npm 包分发。
+2. 在 aicat 的「扩展 → Linux 微信」中配置镜像、容器名称和 noVNC 端口，保存并启用。首次登录按提示打开本机 noVNC 页面，扫码后重试启用。默认端口为 6080。
+3. 在微信中给需要接入的联系人或群聊设置以 `webox.` 开头的备注，例如 `webox.客户A`。完整备注作为 Room 默认显示名。在「消息」中按需开启自动处理。群聊中只有 @ 当前账号的消息才按 Chat 规则触发。
+4. 发送回执 `wechat_ui` 表示界面脚本已完成，实际送达由微信决定。切换微信账号后，手动停用并重新启用渠道。
 
-只有备注以 `webox.` 开头的会话会进入 aicat。首次启用会导入 Webox 默认最近五天的消息作为历史，只保存不触发。群聊只有在消息 @ 当前微信账号时才按 Chat 规则触发。
+发送文件时，插件会把文件暂存到容器挂载的 outbox，调用结束后清理。图片通过媒体 ID 按需读取本地缓存，引用回复保留原消息 ID。
 
-发送回执 `sent` / `webox_ui` 表示 Webox 已完成微信界面的发送脚本。实际送达由微信决定。
+## 消息读取
 
-带 Webox 文件引用的图片和 GIF 保存 `image.media_id`，引用回复保存原消息 ID。Agent 需要看图时，aicat 通过渠道调用 Webox 的 `GET /ilink/bot/media` 取回文件，按 Webox 提供的文件名保存在 Room。支持按需取图的 Webox 在新消息只有缩略图时会重新检查大图缓存，必要时打开会话一次并等待大图下载。此操作可能将会话标为已读。大图仍不可用时，本次取图返回暂不可用，之后可重试。已缓存的旧附件保持原样。
+每个账号共用一个 `sort_seq` 游标。每轮读取已结束的秒，合并已接入会话的消息，按排序号提交。相同排序号的消息全部提交成功后才会越过该位置。遇到尚未取得服务端 ID 的消息，会暂缓该排序号和后面的消息，直到获取 ID 或该消息创建满 60 秒。消息在游标推进之后才入库，且排序号不大于游标时，不会被补读。
 
-发送文件时，在扩展中填写「Webox 共享媒体目录」，即 aicat 可访问的 Webox `<state>/shared` 本机路径。插件把原文件临时放入目标会话的 `outbox/`，向现有 `sendmessage` 接口传相对路径，调用结束后清理暂存文件。使用文本收发时可留空。
+进度保存在渠道状态目录的 `cursor-<微信账号ID>.json` 中，包含全局游标 `cursor` 和历史消息分界时间 `baseline`。
 
-## 开发与验收
+从旧版升级时，先停止渠道，核对旧文件中的 `accountId`，将 `cursor-<账号SHA256>.json` 改名为 `cursor-<微信账号ID>.json` 后再启动新版。保留文件内容，若目标文件已存在，先核对进度，避免覆盖。
+
+没有消费进度时回看最近五天，首次启用之前的消息标为历史，不触发 Agent。后续重启从已保存的位置继续读取。
+
+## 从源码构建
+
+在仓库根目录执行以下命令。镜像与插件分别构建。
 
 ```sh
+bash container/download-wechat.sh
+container build -t aicat-wechat-linux:dev container
 npm install
 npm run check
-npm run e2e -- --aicat ../aicat
+npm pack
 ```
-
-E2E 构建 aicat 的 e2e 二进制，经本机 registry 安装实际包，用 Webox HTTP 协议替身与 Codex app-server 协议替身在隔离 Home 中验证完整链路；报告、日志与截图保存在 `build/`。替身不证明真实微信收发。
-
-联系人接口的 nickname、wechat_id、avatar_url 按真实发送者 ID 写入私聊 members；Room 名称继续使用完整备注，群聊不会生成个人身份。腾讯 qlogo.cn 的 HTTP 头像使用 HTTPS，其余头像仅接受 HTTPS。
