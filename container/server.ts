@@ -30,12 +30,36 @@ function loadToken(): string {
 }
 const token = loadToken();
 const tokenBuf = Buffer.from(token);
-const expected = Buffer.from("Bearer " + token);
+const expectedUsername = process.env.WECHAT_USERNAME?.trim() || "";
 const maxFile = 32 * 1024 * 1024;
 const longPollMs = 30000;
 const json = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400, url?: string) => json(url ? { error, url } : { error }, status);
+
+const sessions = new Map<string, { token: Buffer; account: string }>();
+let activeLoginToken = randomBytes(24).toString("hex");
+let activeLoginTokenBuf = Buffer.from(activeLoginToken);
+
+function issueLoginURL(): string {
+  activeLoginToken = randomBytes(24).toString("hex");
+  activeLoginTokenBuf = Buffer.from(activeLoginToken);
+  return "/login#" + activeLoginToken;
+}
+
+function secretEqual(a: string, b: Buffer): boolean {
+  const buf = Buffer.from(a);
+  return buf.length === b.length && timingSafeEqual(buf, b);
+}
+
+function findSessionAccount(auth: string): string | null {
+  if (!auth.startsWith("Bearer ")) return null;
+  const raw = auth.slice(7);
+  for (const sess of sessions.values()) {
+    if (secretEqual(raw, sess.token)) return sess.account;
+  }
+  return null;
+}
 
 const maxPendingSends = 16;
 let pendingSends = 0;
@@ -79,18 +103,23 @@ function parseUploadFilename(disposition: string | null): string {
 }
 
 function requestAccount(request: Request) {
-  return openAccount(decodeURIComponent(request.headers.get("X-Aicat-Account") ?? ""));
+  const account = findSessionAccount(request.headers.get("authorization") ?? "");
+  if (!account) throw Error("SERVICE_UNAUTHORIZED");
+  return openAccount(account);
 }
 
 async function api(request: Request, url: URL) {
-  const auth = Buffer.from(request.headers.get("authorization") ?? "");
-  if (auth.length !== expected.length || !timingSafeEqual(auth, expected)) return fail("SERVICE_UNAUTHORIZED", 401);
   const route = url.pathname.slice(4);
 
   if (request.method === "POST" && route === "connect") {
+    const body = (await request.json().catch(() => ({}))) as { username?: string; password?: string };
+    const username = typeof body.username === "string" ? body.username.trim() : "";
+    const password = typeof body.password === "string" ? body.password.trim() : "";
+    if (!username || (expectedUsername && username !== expectedUsername)) return fail("INVALID_REQUEST", 400);
+    if (!secretEqual(password, tokenBuf)) return fail("SERVICE_UNAUTHORIZED", 401);
     const current = await session();
     if (!current) {
-      return fail("请先登录微信", 503, "/login#" + token);
+      return fail("请先登录微信", 503, issueLoginURL());
     }
     const init = ensureKeys(current.account, current.dir);
     if (init.status === "initializing") {
@@ -99,9 +128,13 @@ async function api(request: Request, url: URL) {
     if (init.status === "failed") {
       return fail(init.error, 500);
     }
+    const sessionToken = randomBytes(24).toString("hex");
+    sessions.set(username, { token: Buffer.from(sessionToken), account: current.account });
     return json({
-      id: "wechat-linux",
+      channel_id: "wechat-linux",
+      username,
       name: "微信",
+      token: sessionToken,
       icon,
       capabilities: ["rooms", "send", "media"],
       me: { id: current.account },
@@ -239,16 +272,17 @@ const server = Bun.serve<Viewer>({
   websocket,
   async fetch(request, server) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/v1/")) return browser(request, server, url, tokenBuf);
+    if (!url.pathname.startsWith("/v1/")) return browser(request, server, url, activeLoginTokenBuf);
     try {
       return await api(request, url);
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
+      if (code === "SERVICE_UNAUTHORIZED") return fail(code, 401);
       if (e instanceof SyntaxError || e instanceof TypeError || code === "INVALID_REQUEST")
         return fail("INVALID_REQUEST", 400);
       if (code === "MEDIA_UNAVAILABLE") return fail(code, 404);
       if (code === "MEDIA_TOO_LARGE") return fail(code, 413);
-      if (code === "WECHAT_SESSION_UNAVAILABLE") return fail("请先登录微信", 503, "/login#" + token);
+      if (code === "WECHAT_SESSION_UNAVAILABLE") return fail("请先登录微信", 503, issueLoginURL());
       if (
         [
           "WECHAT_ACCESS_REQUIRED",
