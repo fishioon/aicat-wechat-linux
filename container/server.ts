@@ -37,14 +37,14 @@ const json = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const fail = (error: string, status = 400, url?: string) => json(url ? { error, url } : { error }, status);
 
-const sessions = new Map<string, { token: Buffer; account: string }>();
-let activeLoginToken = randomBytes(24).toString("hex");
-let activeLoginTokenBuf = Buffer.from(activeLoginToken);
+let active: { token: Buffer; account: string } | undefined;
+let ticket: { token: Buffer; expires: number } | undefined;
 
 function issueLoginURL(): string {
-  activeLoginToken = randomBytes(24).toString("hex");
-  activeLoginTokenBuf = Buffer.from(activeLoginToken);
-  return "/login#" + activeLoginToken;
+  if (!ticket || Date.now() >= ticket.expires) {
+    ticket = { token: Buffer.from(randomBytes(24).toString("hex")), expires: Date.now() + 120000 };
+  }
+  return "/login#" + ticket.token.toString();
 }
 
 function secretEqual(a: string, b: Buffer): boolean {
@@ -55,10 +55,7 @@ function secretEqual(a: string, b: Buffer): boolean {
 function findSessionAccount(auth: string): string | null {
   if (!auth.startsWith("Bearer ")) return null;
   const raw = auth.slice(7);
-  for (const sess of sessions.values()) {
-    if (secretEqual(raw, sess.token)) return sess.account;
-  }
-  return null;
+  return active && secretEqual(raw, active.token) ? active.account : null;
 }
 
 const maxPendingSends = 16;
@@ -77,7 +74,7 @@ function rememberRequest(id: string): boolean {
 }
 
 const uploadsDir = path.join(state, "uploads");
-const uploadedMedia = new Map<string, { file: string; dir: string; contentType: string; createdAt: number }>();
+const uploadedMedia = new Map<string, { account: string; file: string; dir: string; contentType: string; createdAt: number }>();
 
 function cleanupUploads() {
   const now = Date.now();
@@ -114,13 +111,16 @@ async function api(request: Request, url: URL) {
   if (request.method === "POST" && route === "connect") {
     const body = (await request.json().catch(() => ({}))) as { username?: string; password?: string };
     const username = typeof body.username === "string" ? body.username.trim() : "";
-    const password = typeof body.password === "string" ? body.password.trim() : "";
+    const password = typeof body.password === "string" ? body.password : "";
     if (!username || (expectedUsername && username !== expectedUsername)) return fail("INVALID_REQUEST", 400);
     if (!secretEqual(password, tokenBuf)) return fail("SERVICE_UNAUTHORIZED", 401);
     const current = await session();
     if (!current) {
+      active = undefined;
       return fail("请先登录微信", 503, issueLoginURL());
     }
+    ticket = undefined;
+    if (active?.account !== current.account) active = undefined;
     const init = ensureKeys(current.account, current.dir);
     if (init.status === "initializing") {
       return fail("正在初始化微信数据库…", 503);
@@ -128,16 +128,21 @@ async function api(request: Request, url: URL) {
     if (init.status === "failed") {
       return fail(init.error, 500);
     }
-    const sessionToken = randomBytes(24).toString("hex");
-    sessions.set(username, { token: Buffer.from(sessionToken), account: current.account });
+    const acc = await openAccount(current.account);
+    const self = acc.selfInfo();
+    const matched = expectedUsername
+      ? username === expectedUsername
+      : username === current.account || (self.alias !== "" && username === self.alias);
+    if (!matched) return fail("WECHAT_ACCOUNT_CHANGED", 409);
+    active ??= { token: Buffer.from(randomBytes(24).toString("hex")), account: current.account };
     return json({
       channel_id: "wechat-linux",
       username,
       name: "微信",
-      token: sessionToken,
+      token: active.token.toString(),
       icon,
       capabilities: ["rooms", "send", "media"],
-      me: { id: current.account },
+      me: { id: current.account, ...(self.name ? { name: self.name } : {}) },
     });
   }
 
@@ -180,7 +185,7 @@ async function api(request: Request, url: URL) {
   }
 
   if (request.method === "POST" && route === "media") {
-    await requestAccount(request);
+    const {account} = await requestAccount(request);
     cleanupUploads();
     const data = new Uint8Array(await request.arrayBuffer());
     if (data.byteLength === 0 || data.byteLength > maxFile) return fail("INVALID_REQUEST", 400);
@@ -191,7 +196,7 @@ async function api(request: Request, url: URL) {
     const target = path.join(dir, filename);
     await Bun.write(target, data);
     uploadedMedia.set(mediaID, {
-      file: target,
+      account, file: target,
       dir,
       contentType: request.headers.get("content-type") ?? "application/octet-stream",
       createdAt: Date.now(),
@@ -229,11 +234,12 @@ async function sendMessage(request: Request) {
   if (body.reply_to || (Array.isArray(body.mention_ids) && body.mention_ids.length > 0)) {
     return fail("UNSUPPORTED_REPLY_OR_MENTION", 400);
   }
-  if (!rememberRequest(body.request_id)) {
+  const acc = await requestAccount(request);
+  const requestKey=acc.account+"\0"+body.request_id;
+  if (!rememberRequest(requestKey)) {
     return json({});
   }
   try {
-    const acc = await requestAccount(request);
     request.signal.throwIfAborted();
     const term = acc.recipient(body.roomid);
     if (body.msgtype === "text" && typeof body.text?.content === "string" && body.text.content.trim() && Buffer.byteLength(body.text.content) <= 4000) {
@@ -243,8 +249,8 @@ async function sendMessage(request: Request) {
     if (body.msgtype === "file" || body.msgtype === "image") {
       const mediaID = body.msgtype === "file" ? body.file?.media_id : body.image?.media_id;
       const uploaded = typeof mediaID === "string" ? uploadedMedia.get(mediaID) : undefined;
-      if (!uploaded || !fs.existsSync(uploaded.file)) {
-        recentRequests.delete(body.request_id);
+      if (!uploaded || uploaded.account !== acc.account || !fs.existsSync(uploaded.file)) {
+        recentRequests.delete(requestKey);
         return fail("MEDIA_UNAVAILABLE", 400);
       }
       const bytes = await Bun.file(uploaded.file).arrayBuffer();
@@ -256,10 +262,10 @@ async function sendMessage(request: Request) {
       fs.rmSync(uploaded.dir, { recursive: true, force: true });
       return json({});
     }
-    recentRequests.delete(body.request_id);
+    recentRequests.delete(requestKey);
     return fail("INVALID_REQUEST", 400);
   } catch (e) {
-    recentRequests.delete(body.request_id);
+    recentRequests.delete(requestKey);
     throw e;
   }
 }
@@ -272,7 +278,7 @@ const server = Bun.serve<Viewer>({
   websocket,
   async fetch(request, server) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/v1/")) return browser(request, server, url, activeLoginTokenBuf);
+    if (!url.pathname.startsWith("/v1/")) return browser(request, server, url, ticket);
     try {
       return await api(request, url);
     } catch (e) {
@@ -282,17 +288,18 @@ const server = Bun.serve<Viewer>({
         return fail("INVALID_REQUEST", 400);
       if (code === "MEDIA_UNAVAILABLE") return fail(code, 404);
       if (code === "MEDIA_TOO_LARGE") return fail(code, 413);
-      if (code === "WECHAT_SESSION_UNAVAILABLE") return fail("请先登录微信", 503, issueLoginURL());
+      if (code === "WECHAT_SESSION_UNAVAILABLE" || code === "WECHAT_ACCOUNT_CHANGED") {
+        active = undefined;
+        return fail(code, code === "WECHAT_ACCOUNT_CHANGED" ? 409 : 401);
+      }
       if (
         [
           "WECHAT_ACCESS_REQUIRED",
-          "WECHAT_ACCOUNT_CHANGED",
           "RECIPIENT_NOT_FOUND",
           "RECIPIENT_REMARK_NOT_UNIQUE",
-          "UI_SEND_FAILED",
         ].includes(code)
       )
-        return fail(code, 409);
+        return fail(code, 422);
       return fail("SERVICE_REQUEST_FAILED", 500);
     }
   },

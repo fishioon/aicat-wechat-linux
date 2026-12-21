@@ -252,5 +252,17 @@ export async function openAccount(expected: string | null) {
     return result;
   }
 
-  return { account, room, recipient, poll, media };
+  function selfInfo() {
+    const row = query<{ alias: string; nick_name: string }>(
+      contactFile,
+      "SELECT alias, nick_name FROM contact WHERE delete_flag=0 AND username=? LIMIT 1",
+      [account],
+    )[0];
+    return {
+      alias: row?.alias?.trim() || "",
+      name: row?.nick_name?.trim() || "",
+    };
+  }
+
+  return { account, selfInfo, room, recipient, poll, media };
 }

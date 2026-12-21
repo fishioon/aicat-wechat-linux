@@ -23,62 +23,23 @@ p{margin:0;color:#f87171;font-size:13px}
 <div id="screen"></div>
 <script type="module">
 import RFB from "/core/rfb.js";
-const KEY = "aicat_wechat_token";
+localStorage.removeItem("aicat_wechat_token");
 const target = document.getElementById("screen");
 const fromHash = location.hash.slice(1).trim();
 if (fromHash) {
-  localStorage.setItem(KEY, fromHash);
-  history.replaceState(null, "", "/");
-}
-function showForm(msg = "") {
-  target.innerHTML = "";
-  const form = document.createElement("form");
-  const input = document.createElement("input");
-  input.type = "password";
-  input.placeholder = "输入 Token";
-  input.autocomplete = "current-password";
-  input.required = true;
-  const btn = document.createElement("button");
-  btn.textContent = "进入微信";
-  form.append(input, btn);
-  if (msg) {
-    const p = document.createElement("p");
-    p.textContent = msg;
-    form.append(p);
-  }
-  form.onsubmit = (e) => {
-    e.preventDefault();
-    const v = input.value.trim();
-    if (!v) return;
-    localStorage.setItem(KEY, v);
-    connect(v);
-  };
-  target.append(form);
-  input.focus();
-}
-function connect(token) {
-  target.innerHTML = "";
-  let connected = false;
+  history.replaceState(null, "", "/login");
   const url = new URL("/websockify", location.href);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const rfb = new RFB(target, url.href, { wsProtocols: ["binary", token] });
+  const rfb = new RFB(target, url.href, { wsProtocols: ["binary", fromHash] });
   rfb.scaleViewport = true;
-  rfb.addEventListener("connect", () => { connected = true; });
-  rfb.addEventListener("disconnect", () => {
-    if (!connected) {
-      localStorage.removeItem(KEY);
-      showForm("Token 无效或连接失败，请重新输入");
-    } else {
-      showForm("连接已断开，请重新进入");
-    }
-  });
+  rfb.addEventListener("disconnect", reopen);
+} else reopen();
+function reopen() {
+  target.textContent = "请从 AICat 重新打开登录页";
 }
-const saved = localStorage.getItem(KEY);
-if (saved) connect(saved);
-else showForm();
 </script>`;
 
-export function browser(request: Request, server: Server<Viewer>, url: URL, expectedToken: Buffer) {
+export function browser(request: Request, server: Server<Viewer>, url: URL, ticket?: { token: Buffer; expires: number }) {
   if (request.method !== "GET") return new Response(null, { status: 405 });
   if (url.pathname === "/" || url.pathname === "/login")
     return new Response(page, {
@@ -108,13 +69,15 @@ export function browser(request: Request, server: Server<Viewer>, url: URL, expe
     !host ||
     (origin !== "https://" + host && origin !== "http://" + host) ||
     protocols?.[0] !== "binary" ||
-    provided.length !== expectedToken.length ||
-    !timingSafeEqual(provided, expectedToken)
+    !ticket || Date.now() >= ticket.expires ||
+    provided.length !== ticket.token.length ||
+    !timingSafeEqual(provided, ticket.token)
   )
     return new Response(null, { status: 403 });
   if (!server.upgrade(request, { data: {}, headers: { "Sec-WebSocket-Protocol": "binary" } })) {
     return new Response(null, { status: 400 });
   }
+  ticket.expires = 0;
 }
 
 export const websocket = {
