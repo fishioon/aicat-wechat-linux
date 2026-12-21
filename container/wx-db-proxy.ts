@@ -34,15 +34,15 @@ function check(rc: number) {
 
 function readColumn(statement: Pointer, index: number): unknown {
   const type = lib.sqlite3_column_type(statement, index);
-  if (type === 1) return { $i64: lib.sqlite3_column_int64(statement, index).toString() };
+  if (type === 1) return lib.sqlite3_column_int64(statement, index);
   if (type === 2) return lib.sqlite3_column_double(statement, index);
   if (type === 5) return null;
   const data = type === 3 ? lib.sqlite3_column_text(statement, index) : lib.sqlite3_column_blob(statement, index);
   const size = lib.sqlite3_column_bytes(statement, index);
-  if (!size) return type === 3 ? "" : { $b64: "" };
+  if (!size) return type === 3 ? "" : Buffer.alloc(0);
   if (!data || size < 0 || size > 8 << 20) throw Error("INVALID_MESSAGE_OR_OVERSIZED_CONTENT");
   const bytes = new Uint8Array(toArrayBuffer(data, 0, size));
-  return type === 3 ? decoder.decode(bytes) : { $b64: Buffer.from(bytes).toString("base64") };
+  return type === 3 ? decoder.decode(bytes) : Buffer.from(bytes);
 }
 
 class ReadOnlyDB {
@@ -91,10 +91,10 @@ class ReadOnlyDB {
     if (!statement) throw Error("LOCAL_DATABASE_READ_FAILED");
     try {
       for (const [index, raw] of params.entries()) {
-        if (typeof raw === "number") {
+        if (typeof raw === "bigint") {
+          check(lib.sqlite3_bind_int64(statement, index + 1, raw));
+        } else if (typeof raw === "number") {
           check(lib.sqlite3_bind_int64(statement, index + 1, BigInt(Math.trunc(raw))));
-        } else if (raw && typeof raw === "object" && typeof (raw as { $i64?: unknown }).$i64 === "string") {
-          check(lib.sqlite3_bind_int64(statement, index + 1, BigInt((raw as { $i64: string }).$i64)));
         } else if (typeof raw === "string") {
           const text = cstring(raw);
           check(lib.sqlite3_bind_text(statement, index + 1, text, text.length - 1, SQLITE_TRANSIENT));
@@ -124,8 +124,8 @@ const allowedRoot = path.resolve(process.env.WEBOX_HOME || "/webox/state/home", 
 const pool = new Map<string, { db: ReadOnlyDB; key: string; ino: bigint }>();
 
 function resolveDBPath(input: string): string {
-  const resolved = path.resolve(input);
-  if (!resolved.startsWith(allowedRoot + path.sep) || !resolved.endsWith(".db")) {
+  const resolved = fs.realpathSync(input);
+  if (resolved !== input || !resolved.startsWith(allowedRoot + path.sep) || !resolved.endsWith(".db")) {
     throw Error("DB_PATH_FORBIDDEN");
   }
   return resolved;
@@ -153,53 +153,17 @@ function closeDB(file: string) {
   }
 }
 
-function closeAll() {
+export function closeAll() {
   for (const entry of pool.values()) entry.db.close();
   pool.clear();
 }
 
-const socketPath = process.env.WEBOX_DB_PROXY_SOCKET?.trim() || "/webox/runtime/db.sock";
-fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
-fs.rmSync(socketPath, { force: true });
-
-const server = Bun.serve({
-  unix: socketPath,
-  async fetch(request) {
-    const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/health") {
-      return new Response(null, { status: 204 });
-    }
-    if (request.method === "POST" && url.pathname === "/query") {
-      let file = "";
-      try {
-        const body = (await request.json()) as {
-          db?: string;
-          key?: string;
-          sql?: string;
-          params?: unknown[];
-        };
-        if (typeof body.db !== "string" || typeof body.key !== "string" || typeof body.sql !== "string") {
-          return Response.json({ error: "INVALID_QUERY_REQUEST" }, { status: 400 });
-        }
-        file = resolveDBPath(body.db);
-        const db = getDB(file, body.key);
-        const rows = db.query(body.sql, Array.isArray(body.params) ? body.params : []);
-        return Response.json({ rows });
-      } catch (error) {
-        if (file) closeDB(file);
-        const message = error instanceof Error ? error.message : "LOCAL_DATABASE_READ_FAILED";
-        return Response.json({ error: message }, { status: 500 });
-      }
-    }
-    return new Response("Not Found", { status: 404 });
-  },
-});
-
-const shutdown = () => {
-  server.stop();
-  closeAll();
-  fs.rmSync(socketPath, { force: true });
-  process.exit(0);
-};
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+export function readRows<T>(file: string, key: string, sql: string, params: unknown[] = []): T[] {
+  const resolved = resolveDBPath(file);
+  try {
+    return getDB(resolved, key).query(sql, params) as T[];
+  } catch {
+    closeDB(resolved);
+    throw Error("WECHAT_READ_FAILED");
+  }
+}

@@ -1,17 +1,10 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-type SendUIItem =
+export type SendUIItem =
   | { kind: "text"; text: string }
   | { kind: "image"; containerPath: string; contentType: string }
   | { kind: "file"; containerPath: string };
-
-type Payload = {
-  action: "send" | "open-chat" | "main-window";
-  searchTerm?: string;
-  items?: SendUIItem[];
-  dryRun?: boolean;
-};
 
 function detectDisplay(): string {
   const existing = process.env.DISPLAY?.trim();
@@ -68,7 +61,7 @@ function openChatSteps(searchBase64: string): string[] {
   ];
 }
 
-async function checkMainWindow(display: string): Promise<boolean> {
+export async function checkMainWindow(display = detectDisplay()): Promise<boolean> {
   const proc = Bun.spawn(
     ["xdotool", "search", "--onlyvisible", "--class", "wechat", "getwindowgeometry", "--shell", "%@"],
     { env: { ...process.env, DISPLAY: display }, stdout: "pipe", stderr: "ignore" },
@@ -94,83 +87,37 @@ async function checkMainWindow(display: string): Promise<boolean> {
 
 async function runBash(script: string, timeoutSeconds: number): Promise<void> {
   const proc = Bun.spawn(["timeout", `${timeoutSeconds}s`, "bash", "-lc", script], {
-    stdout: "pipe",
-    stderr: "pipe",
+    stdout: "ignore",
+    stderr: "ignore",
   });
-  const [code, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  if (code !== 0) {
-    process.stderr.write((stderr || stdout || `exit ${code}`).trim() + "\n");
-    process.exit(code);
-  }
+  if ((await proc.exited) !== 0) throw Error("UI_SEND_FAILED");
 }
 
-async function main() {
-  const raw = await new Response(Bun.stdin.stream()).text();
-  const payload = JSON.parse(raw) as Payload;
+export async function sendUI(searchTerm: string, item: SendUIItem) {
   const display = detectDisplay();
-
-  if (payload.action === "main-window") {
-    const ready = await checkMainWindow(display);
-    process.stdout.write(JSON.stringify({ ready }) + "\n");
-    return;
-  }
-
-  if (payload.dryRun) {
-    process.stdout.write(JSON.stringify({ ok: true, dryRun: true }) + "\n");
-    return;
-  }
-
-  const searchTerm = payload.searchTerm?.trim() || "";
-  if (!searchTerm) {
-    process.stderr.write("searchTerm is required\n");
-    process.exit(1);
-  }
-
   const steps = [...prelude(display), ...openChatSteps(toBase64(searchTerm))];
 
-  if (payload.action === "open-chat") {
-    await runBash(steps.join("; "), 20);
-    process.stdout.write(JSON.stringify({ ok: true }) + "\n");
-    return;
+  if (item.kind === "text") {
+    steps.push(`set_clip ${shellQuote(toBase64(item.text))}`, "paste_clip", "sleep 0.2");
+  } else if (item.kind === "image") {
+    steps.push(
+      "cleanup_clip",
+      `xclip -selection clipboard -target ${shellQuote(item.contentType)} -loops 5 -i ${shellQuote(item.containerPath)} >/dev/null 2>&1 & clip_pid=$!`,
+      "sleep 0.25",
+      "paste_clip",
+      "sleep 1",
+    );
+  } else if (item.kind === "file") {
+    const uri = pathToFileURL(item.containerPath).href + "\r\n";
+    steps.push(
+      "cleanup_clip",
+      `printf '%s' ${shellQuote(toBase64(uri))} | base64 -d | xclip -selection clipboard -target text/uri-list -loops 5 -i >/dev/null 2>&1 & clip_pid=$!`,
+      "sleep 0.25",
+      "paste_clip",
+      "sleep 1",
+    );
   }
-
-  const items = payload.items ?? [];
-  if (items.length === 0) {
-    process.stderr.write("items are empty\n");
-    process.exit(1);
-  }
-
-  for (const item of items) {
-    if (item.kind === "text") {
-      steps.push(`set_clip ${shellQuote(toBase64(item.text))}`, "paste_clip", "sleep 0.2");
-    } else if (item.kind === "image") {
-      steps.push(
-        "cleanup_clip",
-        `xclip -selection clipboard -target ${shellQuote(item.contentType)} -loops 5 -i ${shellQuote(item.containerPath)} >/dev/null 2>&1 & clip_pid=$!`,
-        "sleep 0.25",
-        "paste_clip",
-        "sleep 1",
-      );
-    } else if (item.kind === "file") {
-      const uri = pathToFileURL(item.containerPath).href + "\r\n";
-      steps.push(
-        "cleanup_clip",
-        `printf '%s' ${shellQuote(toBase64(uri))} | base64 -d | xclip -selection clipboard -target text/uri-list -loops 5 -i >/dev/null 2>&1 & clip_pid=$!`,
-        "sleep 0.25",
-        "paste_clip",
-        "sleep 1",
-      );
-    }
-    steps.push("xdotool key --clearmodifiers Return", "sleep 0.7");
-  }
+  steps.push("xdotool key --clearmodifiers Return", "sleep 0.7");
   steps.push("xdotool key --clearmodifiers ctrl+2", "sleep 0.2");
-
   await runBash(steps.join("; "), 80);
-  process.stdout.write(JSON.stringify({ ok: true }) + "\n");
 }
-
-main();

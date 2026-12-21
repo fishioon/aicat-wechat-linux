@@ -41,7 +41,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       ca-certificates dbus dpkg ffmpeg gosu locales \
-      openbox tini websockify x11vnc xclip xdotool xsettingsd xvfb \
+      openbox tini x11vnc xclip xdotool xsettingsd xvfb \
       fonts-wqy-microhei fonts-noto-color-emoji \
       libatomic1 libnss3 libgbm1 libasound2 libpulse0 libxss1 libxdamage1 libxkbcommon-x11-0 \
       libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-xkb1 libxcb-cursor0 \
@@ -84,10 +84,9 @@ RUN --mount=type=bind,source=wechat,target=/tmp/wechat,ro \
     dpkg-deb -f "$deb" Version > /webox/wechat/.version; \
     test -x /webox/wechat/opt/wechat/wechat
 
-COPY identity.sh entrypoint.sh /webox/bin/
-RUN chmod 755 /webox/bin/identity.sh /webox/bin/entrypoint.sh
+COPY entrypoint.ts initialize.ts server.ts login.ts data.ts decode.ts media.ts key-init.ts wx-key.ts wx-db-proxy.ts wx-send.ts xsettingsd.conf /webox/bin/
 
 VOLUME ["/webox/state"]
-EXPOSE 6080
+EXPOSE 8080
 
-ENTRYPOINT ["/usr/bin/tini", "--", "/webox/bin/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/bun", "run", "/webox/bin/entrypoint.ts"]
