@@ -52,6 +52,32 @@ function rememberRequest(id: string): boolean {
   return true;
 }
 
+const uploadsDir = path.join(state, "uploads");
+const uploadedMedia = new Map<string, { file: string; dir: string; contentType: string; createdAt: number }>();
+
+function cleanupUploads() {
+  const now = Date.now();
+  for (const [id, entry] of uploadedMedia) {
+    if (now - entry.createdAt > 600000) {
+      uploadedMedia.delete(id);
+      fs.rmSync(entry.dir, { recursive: true, force: true });
+    }
+  }
+}
+
+function parseUploadFilename(disposition: string | null): string {
+  if (disposition) {
+    const match = /filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i.exec(disposition);
+    if (match) {
+      const candidate = path.basename(decodeURIComponent(match[1]).trim());
+      if (candidate && !["", ".", ".."].includes(candidate) && !/[\\/\x00-\x1f]/.test(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return "attachment.bin";
+}
+
 function requestAccount(request: Request) {
   return openAccount(decodeURIComponent(request.headers.get("X-Aicat-Account") ?? ""));
 }
@@ -77,7 +103,7 @@ async function api(request: Request, url: URL) {
       id: "wechat-linux",
       name: "微信",
       icon,
-      capabilities: ["rooms", "send", "media", "native_cursor"],
+      capabilities: ["rooms", "send", "media"],
       me: { id: current.account },
     });
   }
@@ -120,6 +146,26 @@ async function api(request: Request, url: URL) {
     });
   }
 
+  if (request.method === "POST" && route === "media") {
+    await requestAccount(request);
+    cleanupUploads();
+    const data = new Uint8Array(await request.arrayBuffer());
+    if (data.byteLength === 0 || data.byteLength > maxFile) return fail("INVALID_REQUEST", 400);
+    const filename = parseUploadFilename(request.headers.get("content-disposition"));
+    const mediaID = "up_" + randomBytes(12).toString("hex");
+    const dir = path.join(uploadsDir, mediaID);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const target = path.join(dir, filename);
+    await Bun.write(target, data);
+    uploadedMedia.set(mediaID, {
+      file: target,
+      dir,
+      contentType: request.headers.get("content-type") ?? "application/octet-stream",
+      createdAt: Date.now(),
+    });
+    return json({ media_id: mediaID });
+  }
+
   if (request.method === "POST" && route === "messages") {
     if (pendingSends >= maxPendingSends) return fail("SEND_BUSY", 429);
     pendingSends++;
@@ -134,26 +180,16 @@ async function api(request: Request, url: URL) {
 
 async function sendMessage(request: Request) {
   request.signal.throwIfAborted();
-  const contentType = request.headers.get("content-type") ?? "";
-  let body: {
+  const body = (await request.json()) as {
     request_id?: string;
     roomid?: string;
     reply_to?: string;
     mention_ids?: string[];
     msgtype?: string;
     text?: { content?: string };
+    file?: { media_id?: string };
+    image?: { media_id?: string };
   };
-  let attachment: File | null = null;
-  if (contentType.startsWith("multipart/form-data;")) {
-    const form = await request.formData();
-    const rawMeta = form.get("message");
-    const rawFile = form.get("attachment");
-    if (typeof rawMeta !== "string" || !(rawFile instanceof File)) return fail("INVALID_REQUEST", 400);
-    body = JSON.parse(rawMeta);
-    attachment = rawFile;
-  } else {
-    body = (await request.json()) as typeof body;
-  }
   if (!body || typeof body.roomid !== "string" || !body.roomid || typeof body.request_id !== "string" || !body.request_id) {
     return fail("INVALID_REQUEST", 400);
   }
@@ -163,28 +199,28 @@ async function sendMessage(request: Request) {
   if (!rememberRequest(body.request_id)) {
     return json({});
   }
-  let temporary = "";
   try {
     const acc = await requestAccount(request);
     request.signal.throwIfAborted();
     const term = acc.recipient(body.roomid);
-    if (!attachment && body.msgtype === "text" && typeof body.text?.content === "string" && body.text.content.trim() && Buffer.byteLength(body.text.content) <= 4000) {
+    if (body.msgtype === "text" && typeof body.text?.content === "string" && body.text.content.trim() && Buffer.byteLength(body.text.content) <= 4000) {
       await sendUI(term, { kind: "text", text: body.text.content });
       return json({});
     }
-    if (
-      attachment &&
-      (body.msgtype === "file" || body.msgtype === "image") &&
-      attachment.size <= maxFile &&
-      !/[\\/\x00-\x1f]/.test(attachment.name) &&
-      !["", ".", ".."].includes(attachment.name)
-    ) {
-      temporary = fs.mkdtempSync(path.join(process.env.XDG_RUNTIME_DIR || "/tmp", "outbox-"));
-      const target = path.join(temporary, attachment.name);
-      await Bun.write(target, attachment);
-      const item = await outgoingAttachment(target, attachment);
+    if (body.msgtype === "file" || body.msgtype === "image") {
+      const mediaID = body.msgtype === "file" ? body.file?.media_id : body.image?.media_id;
+      const uploaded = typeof mediaID === "string" ? uploadedMedia.get(mediaID) : undefined;
+      if (!uploaded || !fs.existsSync(uploaded.file)) {
+        recentRequests.delete(body.request_id);
+        return fail("MEDIA_UNAVAILABLE", 400);
+      }
+      const bytes = await Bun.file(uploaded.file).arrayBuffer();
+      const file = new File([bytes], path.basename(uploaded.file), { type: uploaded.contentType });
+      const item = await outgoingAttachment(uploaded.file, file);
       request.signal.throwIfAborted();
       await sendUI(term, item);
+      uploadedMedia.delete(mediaID!);
+      fs.rmSync(uploaded.dir, { recursive: true, force: true });
       return json({});
     }
     recentRequests.delete(body.request_id);
@@ -192,8 +228,6 @@ async function sendMessage(request: Request) {
   } catch (e) {
     recentRequests.delete(body.request_id);
     throw e;
-  } finally {
-    if (temporary) fs.rmSync(temporary, { recursive: true, force: true });
   }
 }
 

@@ -139,15 +139,12 @@ export async function openAccount(expected: string | null) {
     const nowSec = Math.floor(Date.now() / 1000);
     const before = BigInt(nowSec * 1000);
     const position = rawCursor || String((nowSec - INITIAL_LOOKBACK_SEC) * 1000 - 1);
-    if (!/^\d{1,19}(:\d{13})?$/.test(position)) throw Error("INVALID_REQUEST");
-    const [seq, since] = position.split(":");
-    const cursor = BigInt(seq);
+    if (!/^\d{1,19}$/.test(position)) throw Error("INVALID_REQUEST");
+    const cursor = BigInt(position);
     if (cursor > 9223372036854775807n) throw Error("INVALID_REQUEST");
-    const baseline = rawCursor ? Number(since || 0) : Date.now();
-    const encode = (n: bigint) => baseline ? n + ":" + baseline : String(n);
 
     const contacts = enabledContacts();
-    if (!contacts.length) return { cursor: encode(cursor), messages: [] };
+    if (!contacts.length) return { cursor: String(cursor), messages: [] };
 
     const rooms = new Map(
       contacts.map(({ username }) => [`Msg_${createHash("md5").update(username).digest("hex")}`, username]),
@@ -175,7 +172,7 @@ export async function openAccount(expected: string | null) {
       }
     }
 
-    if (!positions.length) return { cursor: encode(cursor), messages: [] };
+    if (!positions.length) return { cursor: String(cursor), messages: [] };
     positions.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const overflow = positions[PAGE_LIMIT];
     let end = overflow ?? before;
@@ -219,10 +216,9 @@ export async function openAccount(expected: string | null) {
       next = seq;
       if (BigInt(row.server_id) <= 0n) continue;
       const message = decodeMessage(row, account);
-      if (Number(message.msgtime) < baseline) message.historical = true;
       messages.push(message);
     }
-    return { cursor: encode(next), messages };
+    return { cursor: String(next), messages };
   }
 
   async function media(id: string, signal: AbortSignal) {
