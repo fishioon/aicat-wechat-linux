@@ -206,7 +206,7 @@ function applyAppMessage(result: Record<string, unknown>, content: string, msgid
 export function decodeMessage(row: RawMessageRow, account: string): Record<string, unknown> {
   const roomid = row.roomid;
   const group = roomid.endsWith("@chatroom");
-  const from = row.origin_source === 1n ? account : row.sender || String(row.real_sender_id);
+  const from = row.origin_source === 1n ? account : row.sender || undefined;
   const msgid = String(row.server_id);
   const createSec = Number(row.create_time);
   const msgtime = createSec * 1000;
@@ -218,7 +218,7 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
   const result: Record<string, unknown> = {
     msgid,
     roomid,
-    from,
+    ...(from ? { from } : {}),
     msgtime,
     msgtype: "unknown",
   };

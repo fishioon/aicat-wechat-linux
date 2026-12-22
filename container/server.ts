@@ -142,7 +142,7 @@ async function api(request: Request, url: URL) {
       token: active.token.toString(),
       icon,
       capabilities: ["rooms", "send", "media"],
-      me: { id: current.account, ...(self.name ? { name: self.name } : {}) },
+      account_id: current.account,
     });
   }
 

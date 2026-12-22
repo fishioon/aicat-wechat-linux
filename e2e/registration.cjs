@@ -8,20 +8,24 @@ if (!binary || !output || !aicat || fs.existsSync(output)) {
   throw Error("注册检查需要新的输出目录");
 }
 const { runE2E } = require(path.join(aicat, "e2e/lib/harness.cjs"));
-const id = "wechat-linux";
+const username = "login-alias";
+const id = "wechat-linux:" + username;
 const token = crypto.randomBytes(32).toString("hex");
 
 runE2E({
   scenario: "wechat-linux-http-registration",
-  upstream(req,res) {
+  async upstream(req,res) {
     if (req.method !== "POST" || req.url !== "/v1/connect") return res.writeHead(404).end();
-    if (req.headers.authorization !== "Bearer " + token) return res.writeHead(401).end();
-    return res.end(JSON.stringify({id,name:"微信",me:{id:"wxid_fixture"},capabilities:["rooms","send","media","native_cursor"]}));
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const input = JSON.parse(body);
+    if (input.password !== token || input.username !== username) return res.writeHead(401).end();
+    return res.end(JSON.stringify({channel_id:"wechat-linux",username,name:"微信",token:"session",account_id:"wxid_fixture",capabilities:["rooms","send","media"]}));
   },
   config: "roomDefaults:\n  automatic: false\nsystemProxy:\n  enabled: false\nextensions:\n  traffic:\n    enabled: false\n",
 }, async ({ home, root, fixturePort, page, rpc, check, wait, shot, stop, launch }) => {
   page.setDefaultTimeout(7000);
-  const credentials = path.join(home, "credentials", "http", id + ".json");
+  const credentials = path.join(home, "credentials", "channels", "wechat-linux", crypto.createHash("sha256").update(username).digest("hex") + ".json");
   const channel = async () => (await rpc("State")).messageChannels?.[id];
   const verifyStored = async () => {
     const state = await rpc("State");
@@ -44,6 +48,7 @@ runE2E({
   await page.getByText("接入 HTTP 消息源", {exact:true}).click();
   const address = "http://127.0.0.1:" + fixturePort;
   await page.locator("#http-add-url").fill(address);
+  await page.locator("#http-add-username").fill(username);
   assert.equal(await page.locator("#http-add-token").getAttribute("type"), "password");
   await page.locator("#http-add-token").fill(token);
   await page.locator("#http-channel-add").click();
