@@ -9,21 +9,27 @@ import { checkMainWindow } from "./wx-send";
 const PAGE_LIMIT = 200;
 const INITIAL_LOOKBACK_SEC = 5 * 24 * 3600;
 const PENDING_SERVER_ID_TIMEOUT_SEC = 60;
-const DEFAULT_GROUP_REMARK_PATTERN = "^ai\\.";
 
-export function compileGroupRemarkPattern(raw = process.env.WECHAT_GROUP_REMARK_PATTERN): RegExp | null {
-  if (raw === undefined) return new RegExp(DEFAULT_GROUP_REMARK_PATTERN);
+function compileRemarkPattern(raw: unknown, code: string): RegExp | null {
+  if (typeof raw !== "string") throw Error(code);
   const pattern = raw.trim();
   if (!pattern) return null;
-  if (pattern.length > 256 || /[\0\r\n]/.test(pattern)) throw Error("INVALID_GROUP_REMARK_PATTERN");
+  if (pattern.length > 256 || /[\0\r\n]/.test(pattern)) throw Error(code);
   try {
     return new RegExp(pattern);
   } catch {
-    throw Error("INVALID_GROUP_REMARK_PATTERN");
+    throw Error(code);
   }
 }
 
-const groupRemarkPattern = compileGroupRemarkPattern();
+const containerDirect = compileRemarkPattern(process.env.WECHAT_DIRECT_REMARK_PATTERN ?? "", "INVALID_DIRECT_REMARK_PATTERN");
+const containerGroup = compileRemarkPattern(process.env.WECHAT_GROUP_REMARK_PATTERN ?? "", "INVALID_GROUP_REMARK_PATTERN");
+
+function containerAllows(roomid: string, remark: string | null) {
+  const rule = roomid.endsWith("@chatroom") ? containerGroup : containerDirect;
+  const value = remark?.trim();
+  return !rule || (!!value && rule.test(value));
+}
 
 function isMessageShard(name: string): boolean {
   return /^message_\d+\.db$/.test(name);
@@ -80,6 +86,7 @@ function latestDBMtime(root: string): number {
 const state = process.env.WEBOX_STATE_DIR!;
 const home = process.env.WEBOX_HOME || process.env.HOME!;
 const contactFile = "contact/contact.db";
+const sessionFile = "session/session.db";
 
 export async function session() {
   const dir = detectStorage(home);
@@ -117,6 +124,33 @@ export async function openAccount(expected: string | null) {
     );
   }
 
+  type SyncContact = Pick<RawContactRow, "username" | "remark">;
+  function activeContacts(cursor: bigint): SyncContact[] {
+    if (!keys[sessionFile]) return enabledContacts();
+    let sessions: { username: string }[];
+    try {
+      sessions = query<{ username: string }>(
+        sessionFile,
+        "SELECT username FROM SessionTable WHERE last_timestamp >= ?",
+        [(cursor + 1n) / 1000n],
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error instanceof Error && error.message === "WECHAT_READ_FAILED"))
+        return enabledContacts();
+      throw error;
+    }
+    const contacts: SyncContact[] = [];
+    for (let i = 0; i < sessions.length; i += PAGE_LIMIT) {
+      const ids = sessions.slice(i, i + PAGE_LIMIT).map((s) => s.username);
+      contacts.push(...query<SyncContact>(
+        contactFile,
+        `SELECT username, remark FROM contact WHERE delete_flag=0 AND username IN (${ids.map(() => "?").join(",")})`,
+        ids,
+      ));
+    }
+    return contacts;
+  }
+
   function room(roomid: string) {
     if (!roomid || roomid.length > 256 || roomid.includes("\0")) throw Error("INVALID_REQUEST");
     const row = query<RawContactRow>(
@@ -125,10 +159,10 @@ export async function openAccount(expected: string | null) {
       [roomid],
     )[0];
     if (!row) return null;
-    return toRoom(row);
+    return { ...toRoom(row), remark: row.remark?.trim() || "" };
   }
 
-  function recipient(roomid: string) {
+  function recipient(roomid: string, expectedRemark?: string) {
     if (!roomid || roomid.length > 256 || roomid.includes("\0")) throw Error("INVALID_REQUEST");
     const row = query<{ remark: string | null; nick_name: string | null; alias: string | null }>(
       contactFile,
@@ -141,21 +175,19 @@ export async function openAccount(expected: string | null) {
     const alias = row.alias?.trim() || "";
     const searchableAlias = alias && !alias.startsWith("wxid_") ? alias : "";
     if (roomid.endsWith("@chatroom")) {
-      if (groupRemarkPattern) {
-        if (!remark || !groupRemarkPattern.test(remark)) throw Error("RECIPIENT_REMARK_MISSING");
-        if (
-          query(
-            contactFile,
-            "SELECT username FROM contact WHERE delete_flag=0 AND username<>?1 AND (username=?2 OR nick_name=?2 OR remark=?2 OR alias=?2) LIMIT 1",
-            [roomid, remark],
-          ).length
-        )
-          throw Error("RECIPIENT_REMARK_NOT_UNIQUE");
-        return remark;
+      if (!containerAllows(roomid, row.remark) || (expectedRemark !== undefined && expectedRemark !== remark)) {
+        throw Error("RECIPIENT_REMARK_MISSING");
       }
-      const target = remark || nickName;
-      if (!target) throw Error("RECIPIENT_NOT_FOUND");
-      return target;
+      if (!remark) throw Error("RECIPIENT_REMARK_MISSING");
+      if (
+        query(
+          contactFile,
+          "SELECT username FROM contact WHERE delete_flag=0 AND username<>?1 AND (username=?2 OR nick_name=?2 OR remark=?2 OR alias=?2) LIMIT 1",
+          [roomid, remark],
+        ).length
+      )
+        throw Error("RECIPIENT_REMARK_NOT_UNIQUE");
+      return remark;
     }
     const target = remark || searchableAlias || nickName;
     if (!target) throw Error("RECIPIENT_NOT_FOUND");
@@ -170,31 +202,39 @@ export async function openAccount(expected: string | null) {
     const cursor = BigInt(position);
     if (cursor > 9223372036854775807n) throw Error("INVALID_REQUEST");
 
-    const contacts = enabledContacts();
+    const contacts = activeContacts(cursor);
     if (!contacts.length) return { cursor: String(cursor), messages: [] };
 
     const rooms = new Map(
-      contacts.map(({ username }) => [`Msg_${createHash("md5").update(username).digest("hex")}`, username]),
+      contacts.map(({ username, remark }) => [
+        `Msg_${createHash("md5").update(username).digest("hex")}`,
+        { roomid: username, sync: containerAllows(username, remark) },
+      ]),
     );
     const pages: { rel: string; tables: { table: string; roomid: string }[] }[] = [];
     const positions: bigint[] = [];
     const range = "sort_seq > ?1 AND sort_seq < ?2";
 
+    const candidates = [...rooms.keys()];
     for (const file of fs.readdirSync(path.join(dir, "message")).filter(isMessageShard)) {
       const rel = `message/${file}`;
-      const names = query<{ name: string }>(rel, "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'Msg_*'");
-      const tables = names
-        .filter(({ name }) => rooms.has(name))
-        .map(({ name }) => ({ table: name, roomid: rooms.get(name)! }));
-      for (let i = 0; i < tables.length; i += PAGE_LIMIT) {
-        const part = tables.slice(i, i + PAGE_LIMIT);
+      for (let i = 0; i < candidates.length; i += PAGE_LIMIT) {
+        const batch = candidates.slice(i, i + PAGE_LIMIT);
+        const names = query<{ name: string }>(
+          rel,
+          `SELECT name FROM sqlite_master WHERE type='table' AND name IN (${batch.map(() => "?").join(",")})`,
+          batch,
+        );
+        if (!names.length) continue;
+        const part = names.map(({ name }) => ({ table: name, ...rooms.get(name)! }));
         const sql = part.map(({ table }) => `SELECT sort_seq FROM [${table}] WHERE ${range}`).join(" UNION ALL ");
         const seqs = query<{ sort_seq: bigint }>(rel, `${sql} ORDER BY sort_seq LIMIT ${PAGE_LIMIT + 1}`, [
           cursor,
           before,
         ]);
         if (!seqs.length) continue;
-        pages.push({ rel, tables: part });
+        const admitted = part.filter((room) => room.sync);
+        if (admitted.length) pages.push({ rel, tables: admitted });
         for (const row of seqs) positions.push(BigInt(row.sort_seq));
       }
     }
@@ -236,16 +276,23 @@ export async function openAccount(expected: string | null) {
       (row) => BigInt(row.server_id) <= 0n && nowSec - Number(row.create_time) < PENDING_SERVER_ID_TIMEOUT_SEC,
     );
     const messages: Record<string, unknown>[] = [];
+    const limit = pending ? BigInt(pending.sort_seq) : end;
     let next = cursor;
-    for (const row of rows) {
-      const seq = BigInt(row.sort_seq);
-      if (pending && seq >= BigInt(pending.sort_seq)) break;
+    for (const seq of positions) {
+      if (seq >= limit) break;
       next = seq;
+    }
+    for (const row of rows) {
+      if (BigInt(row.sort_seq) >= limit) break;
       if (BigInt(row.server_id) <= 0n) continue;
       const message = decodeMessage(row, account);
       messages.push(message);
     }
-    return { cursor: String(next), messages };
+    const roomIDs = new Set(messages.map((msg) => msg.roomid));
+    const room_remarks = Object.fromEntries(
+      contacts.filter((c) => roomIDs.has(c.username)).map((c) => [c.username, c.remark?.trim() || ""]),
+    );
+    return { cursor: String(next), messages, room_remarks };
   }
 
   async function media(id: string, signal: AbortSignal) {

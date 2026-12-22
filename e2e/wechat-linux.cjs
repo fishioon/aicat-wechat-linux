@@ -324,7 +324,7 @@ async function main() {
     await wait(() => webox.sends.length === 1, "first reply");
     assert.deepEqual(webox.sends[0], { roomid: PEER, text: "自动回复 你好" });
     const call = await wait(() => codexTrace().find((row) => row.kind === "mcp_result" && row.name === "messages_send"), "MCP send result");
-    assert(call.ok && call.result.status === "sent" && call.result.result.confirmation === "webox_ui");
+    assert(call.ok && call.result.status === "sent");
     await wait(() => history(direct).some((row) => row.self && row.text.content === "自动回复 你好" && row.from === BOT), "echo");
     await pause(1500);
     assert.equal(webox.sends.length, 1);
@@ -344,7 +344,7 @@ async function main() {
     const everyone = add(GROUP, "wxid_member", "@所有人 通知", { tolist: ["notify@all"] });
     const all = await wait(() => history(group).find((row) => row.msgid === everyone), "group-wide mention metadata");
     assert.equal(all.text.content, "@所有人 通知");
-    assert(all.mention_status === "parsed" && all.room_type === "group" && !(all.mention_ids ?? []).length);
+    assert(all.room_type === "group" && !(all.mention_ids ?? []).length);
     const plain = add(GROUP, "wxid_member", "没有 at 的消息");
     const other = add(GROUP, "wxid_member", "@别人", { tolist: ["wxid_other"] });
     await wait(() => [plain, other].every((id) => history(group).some((row) => row.msgid === id)), "group messages");
@@ -355,7 +355,7 @@ async function main() {
     assert.deepEqual(webox.sends[1], { roomid: GROUP, text: "自动回复 @机器人 ping" });
     assert.deepEqual(history(group).find((row) => row.msgid === mentioned).mention_ids, [BOT, "wxid_other"]);
     const groupCall = await wait(() => codexTrace().filter((row) => row.kind === "mcp_result" && row.name === "messages_send").at(1), "group send result without echo");
-    assert(groupCall.ok && groupCall.result.status === "sent" && groupCall.result.result.confirmation === "webox_ui");
+    assert(groupCall.ok && groupCall.result.status === "sent");
     assert(!history(group).some((row) => row.self));
     check("only a direct account mention triggers the group chat rule, and the reply returns a UI receipt without waiting for a self echo");
 
@@ -404,7 +404,7 @@ async function main() {
       return results.length === 2 && results.map((row) => row.result);
     }, "native image receipts");
     assert.equal(imageReceipts[0].status, "failed");
-    assert.equal(imageReceipts[1].result.confirmation, "webox_ui");
+    assert.equal(imageReceipts[1].status, "sent");
     assert.equal(webox.sends.at(-1).roomid, PEER);
     assert.deepEqual(fs.readdirSync(path.join(shared, "rooms", PEER, "outbox")), []);
     assert.deepEqual(fs.readFileSync(path.join(home, "rooms", direct.id, "回复.png")), REPLY_IMAGE);

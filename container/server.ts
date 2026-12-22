@@ -141,7 +141,7 @@ async function api(request: Request, url: URL) {
       name: "微信",
       token: active.token.toString(),
       icon,
-      capabilities: ["rooms", "send", "media"],
+      capabilities: ["rooms", "send", "media", "room_remarks"],
       account_id: current.account,
     });
   }
@@ -220,6 +220,7 @@ async function sendMessage(request: Request) {
   request.signal.throwIfAborted();
   const body = (await request.json()) as {
     request_id?: string;
+    expected_remark?: string;
     roomid?: string;
     reply_to?: string;
     mention_ids?: string[];
@@ -241,9 +242,8 @@ async function sendMessage(request: Request) {
   }
   try {
     request.signal.throwIfAborted();
-    const term = acc.recipient(body.roomid);
     if (body.msgtype === "text" && typeof body.text?.content === "string" && body.text.content.trim() && Buffer.byteLength(body.text.content) <= 4000) {
-      await sendUI(term, { kind: "text", text: body.text.content });
+      await sendUI(acc.recipient(body.roomid, body.expected_remark), { kind: "text", text: body.text.content });
       return json({});
     }
     if (body.msgtype === "file" || body.msgtype === "image") {
@@ -257,7 +257,7 @@ async function sendMessage(request: Request) {
       const file = new File([bytes], path.basename(uploaded.file), { type: uploaded.contentType });
       const item = await outgoingAttachment(uploaded.file, file);
       request.signal.throwIfAborted();
-      await sendUI(term, item);
+      await sendUI(acc.recipient(body.roomid, body.expected_remark), item);
       uploadedMedia.delete(mediaID!);
       fs.rmSync(uploaded.dir, { recursive: true, force: true });
       return json({});

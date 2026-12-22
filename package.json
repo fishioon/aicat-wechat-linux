@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wechat-linux",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
@@ -9,5 +9,61 @@
   "devDependencies": {
     "@types/bun": "1.4.4",
     "typescript": "5.9.3"
+  },
+  "description": "Linux 微信客户端",
+  "files": [
+    "index.ts"
+  ],
+  "aicat": {
+    "api": 4,
+    "id": "wechat-linux",
+    "entry": "index.ts",
+    "fields": [
+      {
+        "key": "endpoint",
+        "input": "url",
+        "label": "微信服务地址",
+        "type": "string",
+        "required": true,
+        "placeholder": "http://127.0.0.1:8080"
+      },
+      {
+        "key": "username",
+        "label": "账号",
+        "type": "string",
+        "required": true
+      },
+      {
+        "key": "password",
+        "label": "服务 Token",
+        "type": "secret",
+        "required": true
+      },
+      {
+        "key": "direct_remark_pattern",
+        "section": "消息同步",
+        "label": "私聊备注正则",
+        "type": "string",
+        "required": false,
+        "hint": {
+          "zh-Hans": "留空同步全部私聊。填写后仅同步对方备注匹配正则的私聊。",
+          "en": "Leave blank to sync all direct chats. Otherwise only matching contact remarks are included."
+        },
+        "input": "regex"
+      },
+      {
+        "key": "group_remark_pattern",
+        "section": "消息同步",
+        "label": "群聊备注正则",
+        "type": "string",
+        "required": false,
+        "defaultValue": "^ai\\.",
+        "hint": {
+          "zh-Hans": "只匹配本人设置的群备注。清空后停止同步和发送群消息。",
+          "en": "Matches your private group remark. Clear to stop syncing and sending group messages."
+        },
+        "input": "regex"
+      }
+    ]
   }
 }

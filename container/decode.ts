@@ -46,13 +46,15 @@ function avatarURL(value: unknown): string {
 export function toRoom(row: RawContactRow) {
   const kind = row.username.endsWith("@chatroom") ? "group" : "direct";
   const avatar = avatarURL(row.big_head_url?.trim() || row.small_head_url?.trim() || "");
-  const name = cleanText(row.remark) || cleanText(row.nick_name) || row.username;
+  const remark = cleanText(row.remark);
+  const name = remark || cleanText(row.nick_name) || row.username;
   const members =
     kind === "direct"
       ? [
           {
             id: row.username,
             ...(cleanText(row.nick_name) ? { name: cleanText(row.nick_name) } : {}),
+            ...(remark ? { remark } : {}),
             ...(avatar ? { avatar } : {}),
           },
         ]
@@ -212,7 +214,7 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
   const msgtime = createSec * 1000;
   const content = decompressField(row.message_content, row.WCDB_CT_message_content);
   const source = decompressField(row.source, row.WCDB_CT_source);
-  const tolist = mentionedUsers(source, group);
+  const mentions = mentionedUsers(source, group).filter((id) => id !== "notify@all");
   const localType = Number(row.local_type & 0xffffffffn);
 
   const result: Record<string, unknown> = {
@@ -222,10 +224,8 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
     msgtime,
     msgtype: "unknown",
   };
-  if (tolist.length) {
-    result.tolist = tolist;
-    const mentions = tolist.filter((id) => id !== "notify@all");
-    if (mentions.length) result.mention_ids = mentions;
+  if (mentions.length) {
+    result.mention_ids = mentions;
   }
 
   switch (localType) {
