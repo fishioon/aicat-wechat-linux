@@ -9,7 +9,21 @@ import { checkMainWindow } from "./wx-send";
 const PAGE_LIMIT = 200;
 const INITIAL_LOOKBACK_SEC = 5 * 24 * 3600;
 const PENDING_SERVER_ID_TIMEOUT_SEC = 60;
-const ENABLED_PREFIX = "webox.";
+const DEFAULT_GROUP_REMARK_PATTERN = "^ai\\.";
+
+export function compileGroupRemarkPattern(raw = process.env.WECHAT_GROUP_REMARK_PATTERN): RegExp | null {
+  if (raw === undefined) return new RegExp(DEFAULT_GROUP_REMARK_PATTERN);
+  const pattern = raw.trim();
+  if (!pattern) return null;
+  if (pattern.length > 256 || /[\0\r\n]/.test(pattern)) throw Error("INVALID_GROUP_REMARK_PATTERN");
+  try {
+    return new RegExp(pattern);
+  } catch {
+    throw Error("INVALID_GROUP_REMARK_PATTERN");
+  }
+}
+
+const groupRemarkPattern = compileGroupRemarkPattern();
 
 function isMessageShard(name: string): boolean {
   return /^message_\d+\.db$/.test(name);
@@ -99,8 +113,7 @@ export async function openAccount(expected: string | null) {
   function enabledContacts() {
     return query<RawContactRow>(
       contactFile,
-      "SELECT username, remark, nick_name, alias, big_head_url, small_head_url FROM contact WHERE delete_flag=0 AND substr(remark,1,length(?1))=?1 COLLATE NOCASE ORDER BY username",
-      [ENABLED_PREFIX],
+      "SELECT username, remark, nick_name, alias, big_head_url, small_head_url FROM contact WHERE delete_flag=0 ORDER BY username",
     );
   }
 
@@ -117,22 +130,36 @@ export async function openAccount(expected: string | null) {
 
   function recipient(roomid: string) {
     if (!roomid || roomid.length > 256 || roomid.includes("\0")) throw Error("INVALID_REQUEST");
-    const row = query<{ remark: string }>(
+    const row = query<{ remark: string | null; nick_name: string | null; alias: string | null }>(
       contactFile,
-      "SELECT remark FROM contact WHERE delete_flag=0 AND substr(remark,1,length(?1))=?1 COLLATE NOCASE AND username=?2 LIMIT 1",
-      [ENABLED_PREFIX, roomid],
+      "SELECT remark, nick_name, alias FROM contact WHERE delete_flag=0 AND username=?1 LIMIT 1",
+      [roomid],
     )[0];
-    if (!row?.remark?.trim()) throw Error("RECIPIENT_NOT_FOUND");
-    const term = row.remark.trim();
-    if (
-      query(
-        contactFile,
-        "SELECT username FROM contact WHERE delete_flag=0 AND username<>?1 AND (username=?2 OR nick_name=?2 OR remark=?2 OR alias=?2) LIMIT 1",
-        [roomid, term],
-      ).length
-    )
-      throw Error("RECIPIENT_REMARK_NOT_UNIQUE");
-    return term;
+    if (!row) throw Error("RECIPIENT_NOT_FOUND");
+    const remark = row.remark?.trim() || "";
+    const nickName = row.nick_name?.trim() || "";
+    const alias = row.alias?.trim() || "";
+    const searchableAlias = alias && !alias.startsWith("wxid_") ? alias : "";
+    if (roomid.endsWith("@chatroom")) {
+      if (groupRemarkPattern) {
+        if (!remark || !groupRemarkPattern.test(remark)) throw Error("RECIPIENT_REMARK_MISSING");
+        if (
+          query(
+            contactFile,
+            "SELECT username FROM contact WHERE delete_flag=0 AND username<>?1 AND (username=?2 OR nick_name=?2 OR remark=?2 OR alias=?2) LIMIT 1",
+            [roomid, remark],
+          ).length
+        )
+          throw Error("RECIPIENT_REMARK_NOT_UNIQUE");
+        return remark;
+      }
+      const target = remark || nickName;
+      if (!target) throw Error("RECIPIENT_NOT_FOUND");
+      return target;
+    }
+    const target = remark || searchableAlias || nickName;
+    if (!target) throw Error("RECIPIENT_NOT_FOUND");
+    return target;
   }
 
   function poll(rawCursor: string) {

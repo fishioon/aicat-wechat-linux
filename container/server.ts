@@ -296,6 +296,7 @@ const server = Bun.serve<Viewer>({
         [
           "WECHAT_ACCESS_REQUIRED",
           "RECIPIENT_NOT_FOUND",
+          "RECIPIENT_REMARK_MISSING",
           "RECIPIENT_REMARK_NOT_UNIQUE",
         ].includes(code)
       )
