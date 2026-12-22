@@ -263,23 +263,40 @@ async function readImage(file: string, accountDir: string, attachRoot: string, r
   }
 }
 
+export function hasFullImage(accountDir: string, roomid: string, hashes: string[]): boolean {
+  if (!hashes.length) return false;
+  try {
+    const realAccountDir = fs.realpathSync(accountDir);
+    const root = path.join(realAccountDir, "msg", "attach", createHash("md5").update(roomid).digest("hex"));
+    for (const { file } of candidates(root, hashes, false)) {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat?.isFile() && stat.size >= 24 && stat.size <= maxImage) return true;
+    }
+  } catch {}
+  return false;
+}
+
+export type FetchImageOptions = {
+  onNeedTrigger?: () => Promise<void>;
+  timeoutMs?: number;
+};
+
 export async function fetchImage(
   accountDir: string,
   roomid: string,
   hashes: () => string[],
   signal: AbortSignal,
+  options: FetchImageOptions = {},
 ) {
   const realAccountDir = fs.realpathSync(accountDir);
   const attachRoot = path.join(realAccountDir, "msg", "attach");
   const chat = createHash("md5").update(roomid).digest("hex");
   const root = path.join(attachRoot, chat);
-  const deadline = Date.now() + 2000;
   const rejected = new Map<string, string>();
-  for (;;) {
-    signal.throwIfAborted();
-    const last = Date.now() >= deadline;
-    let tooLarge = false;
-    for (const { file, preview } of candidates(root, hashes(), last)) {
+  let tooLarge = false;
+
+  async function scan(includePreview: boolean) {
+    for (const { file, preview } of candidates(root, hashes(), includePreview)) {
       try {
         const image = await readImage(file, realAccountDir, attachRoot, rejected);
         if (image === "large") tooLarge = true;
@@ -288,6 +305,28 @@ export async function fetchImage(
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
     }
+    return null;
+  }
+
+  signal.throwIfAborted();
+  const immediate = await scan(false);
+  if (immediate) return immediate;
+
+  if (options.onNeedTrigger) {
+    await sleep(500, undefined, { signal });
+    const preloaded = await scan(false);
+    if (preloaded) return preloaded;
+    await options.onNeedTrigger();
+  }
+
+  const timeoutMs = options.timeoutMs ?? (options.onNeedTrigger ? 12000 : 2000);
+  const deadline = Date.now() + timeoutMs;
+
+  for (;;) {
+    signal.throwIfAborted();
+    const last = Date.now() >= deadline;
+    const found = await scan(last);
+    if (found) return found;
     if (last) throw Error(tooLarge ? "MEDIA_TOO_LARGE" : "MEDIA_UNAVAILABLE");
     await sleep(250, undefined, { signal });
   }

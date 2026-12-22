@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { decodeMessage, toRoom, type RawContactRow, type RawMessageRow } from "./decode";
-import { fetchImage, mediaScope, resourceMD5 } from "./media";
+import { fetchImage, hasFullImage, mediaScope, resourceMD5 } from "./media";
 import { readRows } from "./wx-db-proxy";
 import { checkMainWindow } from "./wx-send";
 
@@ -295,13 +295,12 @@ export async function openAccount(expected: string | null) {
     return { cursor: String(next), messages, room_remarks };
   }
 
-  async function media(id: string, signal: AbortSignal) {
+  function resolveImageTarget(id: string) {
     const match = /^([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.([a-f0-9]{32})?$/.exec(id);
-    if (!match) throw Error("INVALID_REQUEST");
+    if (!match) return null;
     const [, scope, localID, time, md5] = match;
     const roomid = enabledContacts().find((row) => mediaScope(account, row.username) === scope)?.username;
-    if (!roomid) throw Error("MEDIA_UNAVAILABLE");
-
+    if (!roomid) return null;
     const resource = "message/message_resource.db";
     let resourceHash = "";
     function hashes() {
@@ -321,7 +320,39 @@ export async function openAccount(expected: string | null) {
       }
       return [...new Set([md5, resourceHash].filter(Boolean))];
     }
-    const result = await fetchImage(path.dirname(dir), roomid, hashes, signal);
+    return { roomid, hashes };
+  }
+
+  function hasImage(id: string): boolean {
+    const target = resolveImageTarget(id);
+    if (!target) return false;
+    return hasFullImage(path.dirname(dir), target.roomid, target.hashes());
+  }
+
+  async function media(id: string, signal: AbortSignal, openChat?: (term: string) => Promise<void>) {
+    if (!/^([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.([a-f0-9]{32})?$/.test(id)) throw Error("INVALID_REQUEST");
+    const target = resolveImageTarget(id);
+    if (!target) throw Error("MEDIA_UNAVAILABLE");
+    const { roomid, hashes } = target;
+    const result = await fetchImage(
+      path.dirname(dir),
+      roomid,
+      hashes,
+      signal,
+      openChat
+        ? {
+            onNeedTrigger: async () => {
+              let term = "";
+              try {
+                term = recipient(roomid);
+              } catch {
+                return;
+              }
+              await openChat(term);
+            },
+          }
+        : undefined,
+    );
     if ((await session())?.dir !== dir) throw Error("WECHAT_ACCOUNT_CHANGED");
     return result;
   }
@@ -338,5 +369,5 @@ export async function openAccount(expected: string | null) {
     };
   }
 
-  return { account, selfInfo, room, recipient, poll, media };
+  return { account, selfInfo, room, recipient, poll, hasImage, media };
 }

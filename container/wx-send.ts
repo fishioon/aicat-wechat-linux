@@ -93,6 +93,13 @@ async function runBash(script: string, timeoutSeconds: number): Promise<void> {
   if ((await proc.exited) !== 0) throw Error("UI_SEND_FAILED");
 }
 
+export async function openChatUI(searchTerm: string): Promise<void> {
+  const display = detectDisplay();
+  if (!(await checkMainWindow(display))) throw Error("WECHAT_SESSION_UNAVAILABLE");
+  const steps = [...prelude(display), ...openChatSteps(toBase64(searchTerm)), "xdotool key --clearmodifiers ctrl+2", "sleep 0.2"];
+  await runBash(steps.join("; "), 30);
+}
+
 export async function sendUI(searchTerm: string, item: SendUIItem) {
   const display = detectDisplay();
   const steps = [...prelude(display), ...openChatSteps(toBase64(searchTerm))];

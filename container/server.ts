@@ -7,7 +7,7 @@ import { ensureKeys } from "./key-init";
 import { outgoingAttachment } from "./media";
 import { browser, icon, websocket, type Viewer } from "./login";
 import { closeAll } from "./wx-db-proxy";
-import { sendUI } from "./wx-send";
+import { openChatUI, sendUI } from "./wx-send";
 
 const state = process.env.WEBOX_STATE_DIR!;
 function loadToken(): string {
@@ -60,8 +60,44 @@ function findSessionAccount(auth: string): string | null {
 
 const maxPendingSends = 16;
 let pendingSends = 0;
-let sendQueue = Promise.resolve();
+let uiQueue = Promise.resolve();
+const pendingOpens = new Map<string, Promise<void>>();
 const recentRequests = new Map<string, number>();
+
+function enqueueUI<T>(task: () => Promise<T>): Promise<T> {
+  const run = uiQueue.then(task);
+  uiQueue = run.then(() => {}, () => {});
+  return run;
+}
+
+function scheduleOpenChat(term: string): Promise<void> {
+  let run = pendingOpens.get(term);
+  if (!run) {
+    run = enqueueUI(() => openChatUI(term).catch(() => {})).finally(() => {
+      if (pendingOpens.get(term) === run) pendingOpens.delete(term);
+    });
+    pendingOpens.set(term, run);
+  }
+  return run;
+}
+
+function prewarmChats(acc: Awaited<ReturnType<typeof openAccount>>, messages: Record<string, unknown>[]) {
+  const rooms = new Set<string>();
+  for (const msg of messages) {
+    const roomid = typeof msg.roomid === "string" ? msg.roomid : "";
+    if (!roomid || msg.from === acc.account || msg.msgtype !== "image") continue;
+    const mediaID = typeof (msg.image as { media_id?: unknown } | undefined)?.media_id === "string"
+      ? (msg.image as { media_id: string }).media_id
+      : "";
+    if (!mediaID || acc.hasImage(mediaID)) continue;
+    rooms.add(roomid);
+  }
+  for (const roomid of rooms) {
+    try {
+      void scheduleOpenChat(acc.recipient(roomid));
+    } catch {}
+  }
+}
 
 function rememberRequest(id: string): boolean {
   const now = Date.now();
@@ -153,6 +189,7 @@ async function api(request: Request, url: URL) {
       const acc = await requestAccount(request);
       const result = acc.poll(cursor);
       if (result.messages.length > 0 || result.cursor !== cursor || Date.now() >= deadline) {
+        if (result.messages.length > 0) prewarmChats(acc, result.messages);
         return json(result);
       }
       if (request.signal.aborted) return json(result);
@@ -173,7 +210,7 @@ async function api(request: Request, url: URL) {
   if (request.method === "GET" && route === "media") {
     const mediaID = url.searchParams.get("media_id") ?? "";
     const acc = await requestAccount(request);
-    const { data, format, preview } = await acc.media(mediaID, request.signal);
+    const { data, format, preview } = await acc.media(mediaID, request.signal, scheduleOpenChat);
     const name = (preview ? "image-preview." : "image.") + (format === "jpeg" ? "jpg" : format);
     return new Response(data, {
       headers: {
@@ -207,9 +244,9 @@ async function api(request: Request, url: URL) {
   if (request.method === "POST" && route === "messages") {
     if (pendingSends >= maxPendingSends) return fail("SEND_BUSY", 429);
     pendingSends++;
-    const run = sendQueue.then(() => sendMessage(request));
+    const run = enqueueUI(() => sendMessage(request));
     const release = () => { pendingSends--; };
-    sendQueue = run.then(release, release);
+    run.then(release, release);
     return run;
   }
 
