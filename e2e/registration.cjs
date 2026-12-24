@@ -9,7 +9,8 @@ if (!binary || !output || !aicat || fs.existsSync(output)) {
 }
 const { runE2E } = require(path.join(aicat, "e2e/lib/harness.cjs"));
 const username = "login-alias";
-const id = "wechat-linux:" + username;
+const httpId = "http@wechat:" + username;
+let id = httpId;
 const token = crypto.randomBytes(32).toString("hex");
 
 const { execFileSync } = require("node:child_process");
@@ -73,7 +74,7 @@ runE2E(
       connections.push(Object.keys(input).sort());
       return res.end(
         JSON.stringify({
-          channel_id: "wechat-linux",
+          channel_id: "wechat",
           username,
           name: "微信",
           token: "session",
@@ -102,7 +103,7 @@ runE2E(
       home,
       "credentials",
       "channels",
-      "wechat-linux",
+      "http@wechat",
       crypto.createHash("sha256").update(username).digest("hex") + ".json",
     );
     const channel = async () => (await rpc("State")).messageChannels?.[id];
@@ -140,7 +141,10 @@ runE2E(
         execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", root]),
       );
       await rpc("InstallExtensionSource", { source: path.join(root, pkg.filename) });
-      await page.getByText("切换到托管插件", { exact: true }).click();
+      await rpc("RemoveHTTPChannel", id);
+      id = "wechat-linux:" + username;
+      await page.locator("#extension-wechat-linux").click();
+      await page.locator("#channel-username").fill(username);
       await page.locator("#channel-endpoint").fill(address);
       await page.locator("#channel-password").fill(token);
       const direct = page.locator("#channel-direct_remark_pattern");
@@ -157,7 +161,7 @@ runE2E(
         async () =>
           (await rpc("ReadExtensionConfig", id)).settings?.group_remark_pattern === "^(team|lab)\\.",
       );
-      check("实际安装托管插件，切换后显示默认正则、检查语法并保存自定义规则");
+      check("实际安装托管插件，添加账号时显示默认正则、检查语法并保存自定义规则");
       await stop();
       await launch();
       assert(!(await channel()).endpoint);
@@ -194,7 +198,9 @@ runE2E(
       assert.equal(cursors[0], "3");
       check("整页消息被过滤时仍推进游标，重连从已保存的进度继续");
       await rpc("SetExtensionEnabled", id, false);
-      await rpc("RegisterHTTPChannel", id, "", address, username, token);
+      await rpc("RemoveHTTPChannel", id);
+      id = httpId;
+      await rpc("RegisterHTTPChannel", "", "", address, username, token);
     }
     await stop();
     await launch();

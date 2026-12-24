@@ -82,7 +82,7 @@ async function connect(request: Request) {
     }
     return Response.json(info, { status: reply.status });
   }
-  if (info.channel_id !== "wechat-linux" || info.username !== username || !info.account_id || !info.token) {
+  if (info.channel_id !== "wechat" || info.username !== username || !info.account_id || !info.token) {
     return fail("微信服务或账号不匹配", 409);
   }
   if (!info.capabilities?.includes("room_remarks")) return fail("请升级微信容器以提供会话备注", 409);

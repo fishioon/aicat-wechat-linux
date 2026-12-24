@@ -183,7 +183,7 @@ async function rpc(method, args = []) {
 
 const channel = async () => (await rpc("State")).messageChannels["wechat-linux"] ?? {};
 const extension = async () => (await rpc("State")).extensions.find((item) => item.id === "wechat-linux");
-const rooms = async () => (await rpc("ListRooms")).filter((room) => room.channel === "wechat-linux");
+const rooms = async () => (await rpc("ListRooms")).filter((room) => room.channel === "wechat");
 const roomOf = async (conversation, source) => (await rooms()).find((room) => room.conversation === conversation && (!source || room.source === source));
 const history = (room) => {
   const file = path.join(home, "rooms", room.id, "context/messages.log");

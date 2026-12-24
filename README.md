@@ -15,7 +15,7 @@ npm pack --ignore-scripts
 ```
 
 1. 启动容器，挂载持久化目录到 `/webox/state`，将 8080 端口映射到本机。远程连接使用 HTTPS。
-2. 在 [AICat](https://github.com/fishioon/aicat) 的「扩展 → 添加」中安装生成的 `.tgz`。已有 HTTP 账号先停用，再选「切换到托管插件」以保留 Room 和游标。
+2. 在 [AICat](https://github.com/fishioon/aicat) 的「扩展 → 添加」中安装生成的 `.tgz`。已有同一微信账号的 HTTP 渠道时，先停用并移除该渠道，再添加插件账号。平台标识为 `wechat`，账号一致时保留 Room 和定时任务，两种接入方式分别保存同步进度。
 3. 填写服务地址（如 `http://127.0.0.1:8080`）、微信 ID 或 `WECHAT_USERNAME`、服务 Token。首次启动会在持久化目录生成 `api-token`，也可用 `WECHAT_TOKEN` 指定。启用后扫码，链接两分钟内一次有效。
 
 ## 消息同步

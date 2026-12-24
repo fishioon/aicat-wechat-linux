@@ -172,7 +172,7 @@ async function api(request: Request, url: URL) {
     if (!matched) return fail("WECHAT_ACCOUNT_CHANGED", 409);
     active ??= { token: Buffer.from(randomBytes(24).toString("hex")), account: current.account };
     return json({
-      channel_id: "wechat-linux",
+      channel_id: "wechat",
       username,
       name: "微信",
       token: active.token.toString(),

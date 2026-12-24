@@ -1,6 +1,6 @@
 {
   "name": "@aicat/wechat-linux",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "type": "module",
   "scripts": {
     "check": "tsc --noEmit",
@@ -17,6 +17,7 @@
   "aicat": {
     "api": 4,
     "id": "wechat-linux",
+    "channel_id": "wechat",
     "entry": "index.ts",
     "scenes": {
       "direct": "微信私聊，纯文本。可发布时，长文、报告和表格优先做成手机网页，回复摘要和链接。",
