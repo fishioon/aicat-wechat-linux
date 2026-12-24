@@ -38,11 +38,11 @@ const json = (value: unknown, status = 200) =>
 const fail = (error: string, status = 400, url?: string) => json(url ? { error, url } : { error }, status);
 
 let active: { token: Buffer; account: string } | undefined;
-let ticket: { token: Buffer; expires: number } | undefined;
+let ticket: { token: Buffer; expires: number; account?: string } | undefined;
 
-function issueLoginURL(): string {
-  if (!ticket || Date.now() >= ticket.expires) {
-    ticket = { token: Buffer.from(randomBytes(24).toString("hex")), expires: Date.now() + 120000 };
+function issuePageURL(account?: string): string {
+  if (account || !ticket || ticket.account || Date.now() >= ticket.expires) {
+    ticket = { token: Buffer.from(randomBytes(24).toString("hex")), expires: Date.now() + 120000, account };
   }
   return "/login#" + ticket.token.toString();
 }
@@ -153,9 +153,9 @@ async function api(request: Request, url: URL) {
     const current = await session();
     if (!current) {
       active = undefined;
-      return fail("请先登录微信", 503, issueLoginURL());
+      return fail("请先登录微信", 503, issuePageURL());
     }
-    ticket = undefined;
+    if (ticket?.account !== current.account) ticket = undefined;
     if (active?.account !== current.account) active = undefined;
     const init = ensureKeys(current.account, current.dir);
     if (init.status === "initializing") {
@@ -173,6 +173,7 @@ async function api(request: Request, url: URL) {
     active ??= { token: Buffer.from(randomBytes(24).toString("hex")), account: current.account };
     return json({
       channel_id: "wechat",
+      url: "/v1/desktop",
       username,
       name: "微信",
       token: active.token.toString(),
@@ -180,6 +181,12 @@ async function api(request: Request, url: URL) {
       capabilities: ["rooms", "send", "media", "room_remarks"],
       account_id: current.account,
     });
+  }
+
+  if (request.method === "POST" && route === "desktop") {
+    const account = await requestAccount(request);
+    if (active?.account !== account.account) return fail("SERVICE_UNAUTHORIZED", 401);
+    return json({ url: issuePageURL(account.account) });
   }
 
   if (request.method === "GET" && route === "messages") {
@@ -315,8 +322,15 @@ const server = Bun.serve<Viewer>({
   websocket,
   async fetch(request, server) {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/v1/")) return browser(request, server, url, ticket);
     try {
+      if (!url.pathname.startsWith("/v1/")) {
+        const issued = ticket;
+        if (url.pathname === "/websockify" && issued?.account) {
+          if (issued.expires <= Date.now() || (await session())?.account !== issued.account ||
+              issued !== ticket || active?.account !== issued.account) return fail("SERVICE_UNAUTHORIZED", 403);
+        }
+        return browser(request, server, url, issued);
+      }
       return await api(request, url);
     } catch (e) {
       const code = e instanceof Error ? e.message : "";
@@ -327,6 +341,7 @@ const server = Bun.serve<Viewer>({
       if (code === "MEDIA_TOO_LARGE") return fail(code, 413);
       if (code === "WECHAT_SESSION_UNAVAILABLE" || code === "WECHAT_ACCOUNT_CHANGED") {
         active = undefined;
+        if (ticket?.account) ticket = undefined;
         return fail(code, code === "WECHAT_ACCOUNT_CHANGED" ? 409 : 401);
       }
       if (

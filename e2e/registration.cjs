@@ -20,6 +20,7 @@ const sent = [],
   connections = [],
   cursors = [];
 let batch = 1;
+let pages = 0;
 runE2E(
   {
     scenario: "wechat-linux-registration",
@@ -28,6 +29,9 @@ runE2E(
       const url = new URL(req.url, "http://fixture");
       if (url.pathname !== "/v1/connect" && req.headers.authorization !== "Bearer session")
         return res.writeHead(401).end();
+      if (req.method === "POST" && url.pathname === "/v1/desktop") {
+        return res.end(JSON.stringify({ url: "/login#viewer-" + ++pages }));
+      }
       if (url.pathname === "/v1/room") {
         const id = url.searchParams.get("roomid");
         return res.end(
@@ -78,6 +82,7 @@ runE2E(
           username,
           name: "微信",
           token: "session",
+          url: "/v1/desktop",
           account_id: "wxid_fixture",
           capabilities: ["rooms", "send", "media", "room_remarks"],
         }),
@@ -173,6 +178,30 @@ runE2E(
       check("编辑服务地址必须重新输入凭据");
       await rpc("SetExtensionEnabled", id, true);
       await wait(async () => cursors.includes("1"));
+      await page.locator("#nav-extensions").click();
+      await page.locator("#extension-wechat-linux").click();
+      const opened = [];
+      await page.route("**/rpc", route => {
+        const { method, args } = route.request().postDataJSON();
+        if (method !== "Desktop.OpenLink") return route.continue();
+        opened.push(args[0]);
+        return route.fulfill({ json: null });
+      });
+      const web = page.locator('[data-account="' + id + '"] .open-web');
+      await web.waitFor();
+      assert.equal(pages, 0);
+      await group.waitFor();
+      assert(await group.isDisabled());
+      assert.equal(await group.inputValue(),"^(team|lab)\\.");
+      await shot("managed-connected");
+      await page.setViewportSize({ width: 860, height: 800 });
+      assert(await web.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth));
+      await shot("managed-connected-narrow");
+      await web.click();
+      await wait(() => opened.length === 1);
+      assert.deepEqual(opened, [address + "/login#viewer-1"]);
+      assert(!JSON.stringify(await channel()).includes("viewer-"));
+      check("托管插件按账号转交网页授权，浏览器仅收到容器一次性地址");
       const rooms = await rpc("ListRooms");
       assert.deepEqual(rooms.map((r) => r.conversation).sort(), ["g@chatroom", "p"]);
       assert(connections.length >= 3 && connections.every((keys) => keys.join(",") === "password,username"));

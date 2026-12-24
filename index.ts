@@ -9,6 +9,7 @@ type Session = {
   endpoint: string;
   token: string;
   upstream: string;
+  desktop: boolean;
   direct: RegExp | null;
   group: RegExp | null;
 };
@@ -86,7 +87,9 @@ async function connect(request: Request) {
     return fail("微信服务或账号不匹配", 409);
   }
   if (!info.capabilities?.includes("room_remarks")) return fail("请升级微信容器以提供会话备注", 409);
-  active = { endpoint, token: randomBytes(24).toString("hex"), upstream: info.token, direct, group };
+  const desktop = info.url === "/v1/desktop";
+  if (!desktop) delete info.url;
+  active = { endpoint, token: randomBytes(24).toString("hex"), upstream: info.token, desktop, direct, group };
   return Response.json({ ...info, token: active.token });
 }
 
@@ -102,13 +105,23 @@ async function handle(request: Request, session: Session) {
       }
     }
     return fetch(session.endpoint + path, {
-      method: body ? "POST" : "GET",
+      method: body === undefined ? "GET" : "POST",
       body,
       headers,
       redirect: "error",
       signal: request.signal,
     });
   };
+  if (route === "POST /v1/desktop" && session.desktop) {
+    const reply = await upstream("/v1/desktop", "");
+    if (!reply.ok) return fail("微信网页暂时无法打开", reply.status);
+    const { url: link } = await reply.json() as { url?: string };
+    if (!link) return fail("微信网页地址无效", 502);
+    const target = new URL(link, session.endpoint);
+    if (target.origin !== new URL(session.endpoint).origin || target.username || target.password)
+      return fail("微信网页地址无效", 502);
+    return Response.json({ url: target.href }, { headers: { "Cache-Control": "no-store" } });
+  }
   if (route === "GET /v1/messages") {
     const reply = await upstream(url.pathname + url.search);
     if (!reply.ok) return reply;

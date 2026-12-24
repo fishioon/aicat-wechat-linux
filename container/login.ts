@@ -35,7 +35,7 @@ if (fromHash) {
   rfb.addEventListener("disconnect", reopen);
 } else reopen();
 function reopen() {
-  target.textContent = "请从 AICat 重新打开登录页";
+  target.textContent = "请返回 AICat 的扩展详情，重新打开网页或登录页";
 }
 </script>`;
 
