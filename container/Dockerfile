@@ -84,7 +84,7 @@ RUN --mount=type=bind,source=wechat,target=/tmp/wechat,ro \
     dpkg-deb -f "$deb" Version > /webox/wechat/.version; \
     test -x /webox/wechat/opt/wechat/wechat
 
-COPY entrypoint.ts initialize.ts server.ts login.ts data.ts decode.ts media.ts key-init.ts wx-key.ts wx-db-proxy.ts wx-send.ts xsettingsd.conf /webox/bin/
+COPY entrypoint.ts initialize.ts server.ts login.ts data.ts decode.ts media.ts wxgf.ts wxgf-native.ts key-init.ts wx-key.ts wx-db-proxy.ts wx-send.ts xsettingsd.conf /webox/bin/
 
 VOLUME ["/webox/state"]
 EXPOSE 8080

@@ -46,6 +46,20 @@ require("node:readline")
       if (file.filename === "原件.bin") results.push(bytes.toString("hex"));
       else results.push(bytes.toString().split("\n").at(-1));
     }
+    for (const [index, { image }] of history.filter((m) => m.image).entries()) {
+      const { payload } = await callTool(++seq, "messages_get_media", { media_id: image.media_id }, headers);
+      const media = content(payload);
+      assert.equal(media.filename, index === 0 ? "image.jpg" : "image.gif");
+      const file = path.join(room, media.path);
+      const bytes = fs.readFileSync(file);
+      if (index === 2) assert.deepEqual(bytes, fs.readFileSync(path.join(__dirname, "original.gif")));
+      const frames = require("node:child_process").execFileSync("ffmpeg", [
+        "-v", "error", "-i", file, "-vsync", "0", "-f", "framemd5", "-",
+      ], { encoding: "utf8" });
+      assert(frames.includes(index ? "160x120" : "1080x3430"));
+      assert.equal(frames.split("\n").filter((s) => s.startsWith("0,")).length, index ? 3 : 1);
+      fs.copyFileSync(file, path.join(__dirname, index + "-" + media.filename));
+    }
     await callTool(++seq, "messages_send", { text: results.join(" ") }, headers);
     emit({
       method: "turn/completed",

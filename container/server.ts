@@ -89,7 +89,7 @@ function prewarmChats(acc: Awaited<ReturnType<typeof openAccount>>, messages: Re
     const mediaID = typeof (msg.image as { media_id?: unknown } | undefined)?.media_id === "string"
       ? (msg.image as { media_id: string }).media_id
       : "";
-    if (!mediaID || acc.hasImage(mediaID)) continue;
+    if (!mediaID || mediaID.startsWith("emoticon.") || acc.hasImage(mediaID)) continue;
     rooms.add(roomid);
   }
   for (const roomid of rooms) {

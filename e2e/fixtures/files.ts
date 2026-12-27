@@ -1,3 +1,4 @@
+import { wxgfSamples } from "./wxgf";
 import { mock } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
@@ -91,6 +92,29 @@ db.run(
   [Buffer.from(md5(binary))],
 );
 fs.symlinkSync(path.join(month, "README.md"), path.join(month, "不存在.md"));
+
+if (process.argv[3] === "media") {
+  const { large, animation, gif } = wxgfSamples();
+  const date = new Date(seq);
+  const month = date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0");
+  const img = path.join(account, "msg", "attach", md5(group), month, "Img");
+  fs.mkdirSync(img, { recursive: true });
+  fs.writeFileSync(path.join(img, md5(large) + ".dat"), large);
+  add(group, `<msg><img md5="${md5(large)}"/></msg>`, 3);
+  for (const data of [animation, gif]) {
+    const hash = md5(data);
+    const dir = path.join(account, "cache", month, "Emoticon", hash.slice(0, 2));
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, hash), data);
+  }
+  add(group, `<msg><emoji md5="${md5(animation).toUpperCase()}"/></msg>`, 47);
+  add(group, `<msg><appmsg><type>8</type><appattach><emoticonmd5>${md5(gif)}</emoticonmd5></appattach></appmsg></msg>`);
+  add(group, `<msg><appmsg><md5>${md5(animation)}</md5></appmsg></msg>`, 8 * 2 ** 32 + 49);
+  add(group, "", 50);
+  add(group, "系统通知", 10000);
+  add(group, "<msg><emoji/></msg>", 47);
+  fs.writeFileSync(path.join(root, "original.gif"), gif);
+}
 
 mock.module("../../container/wx-db-proxy", () => ({
   readRows: (_file: string, _key: string, sql: string, params: (string | bigint | number)[]) =>

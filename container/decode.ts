@@ -162,6 +162,30 @@ export function decodeFile(row: AppRow) {
   return fileInfo(app);
 }
 
+function emoticonHash(content: string, localType: bigint) {
+  const type = Number(localType & 0xffffffffn);
+  if (type === 47) return extractAttr(content, "md5").toLowerCase().match(/^[a-f0-9]{32}$/)?.[0];
+  const { appBlock, appType } = appMessage(content, localType);
+  if (type !== 49 || appType !== 8 || extractTag(appBlock, "refermsg")) return;
+  const attachment = extractTag(appBlock, "appattach");
+  return [extractTag(attachment, "emoticonmd5"), extractTag(appBlock, "md5")]
+    .map((value) => cleanXML(value).toLowerCase()).find((value) => /^[a-f0-9]{32}$/.test(value));
+}
+
+export function decodeEmoticon(row: AppRow) {
+  return emoticonHash(decompressField(row.message_content, row.WCDB_CT_message_content), row.local_type);
+}
+
+function applyEmoticon(result: Record<string, unknown>, content: string, row: RawMessageRow, account: string) {
+  if (!emoticonHash(content, row.local_type)) {
+    result.msgtype = "emotion";
+    result.emotion = {};
+    return;
+  }
+  result.msgtype = "image";
+  result.image = { media_id: ["emoticon", mediaScope(account, row.roomid), row.local_id, row.create_time, row.server_id].join(".") };
+}
+
 function applyAppMessage(result: Record<string, unknown>, content: string, row: RawMessageRow, account: string): void {
   const app = appMessage(content, row.local_type);
   const { appBlock, title, appType } = app;
@@ -180,8 +204,7 @@ function applyAppMessage(result: Record<string, unknown>, content: string, row: 
   }
 
   if (appType === 8) {
-    result.msgtype = "emotion";
-    result.emotion = {};
+    applyEmoticon(result, content, row, account);
     return;
   }
 
@@ -275,8 +298,7 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
       result.video = {};
       break;
     case 47:
-      result.msgtype = "emotion";
-      result.emotion = {};
+      applyEmoticon(result, content, row, account);
       break;
     case 48:
       result.msgtype = "location";
@@ -289,6 +311,14 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
       break;
     case 49:
       applyAppMessage(result, content, row, account);
+      break;
+    case 50:
+      result.msgtype = "voip";
+      result.voip = {};
+      break;
+    case 10000:
+      result.msgtype = "system";
+      result.system = {};
       break;
     case 10002:
       result.msgtype = "revoke";

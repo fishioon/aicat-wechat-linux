@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { decodeFile, decodeMessage, toRoom, type AppRow, type RawContactRow, type RawMessageRow } from "./decode";
-import { fetchFile, fetchImage, hasFullImage, mediaScope, resourceMD5 } from "./media";
+import { decodeEmoticon, decodeFile, decodeMessage, toRoom, type AppRow, type RawContactRow, type RawMessageRow } from "./decode";
+import { fetchEmoticon, fetchFile, fetchImage, hasFullImage, mediaScope, resourceMD5 } from "./media";
 import { readRows } from "./wx-db-proxy";
 import { checkMainWindow } from "./wx-send";
 
@@ -308,10 +308,10 @@ export async function openAccount(expected: string | null) {
     return resourceMD5(row?.packed_info);
   }
 
-  function resolveFileTarget(id: string) {
-    const match = /^file\.([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.(\d{1,19})$/.exec(id);
+  function resolveAttachment(id: string) {
+    const match = /^(file|emoticon)\.([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.(\d{1,19})$/.exec(id);
     if (!match) throw Error("INVALID_REQUEST");
-    const [, scope, localID, time, serverID] = match;
+    const [, kind, scope, localID, time, serverID] = match;
     const contact = enabledContacts().find((row) => mediaScope(account, row.username) === scope);
     if (!contact || !containerAllows(contact.username, contact.remark)) throw Error("MEDIA_UNAVAILABLE");
     const roomid = contact.username;
@@ -322,10 +322,17 @@ export async function openAccount(expected: string | null) {
       const row = query<AppRow>(
         rel,
         `SELECT server_id, local_type, message_content, WCDB_CT_message_content FROM [${table}]
-          WHERE local_id=? AND create_time=? AND (local_type & 4294967295)=49`,
+          WHERE local_id=? AND create_time=? AND (local_type & 4294967295) IN (47,49)`,
         [BigInt(localID), BigInt(time)],
       )[0];
       if (!row) continue;
+      if (kind === "emoticon") {
+        if (String(row.server_id) !== serverID) continue;
+        const hash = decodeEmoticon(row);
+        if (hash) return { hash, time: Number(time) };
+        continue;
+      }
+      if ((row.local_type & 0xffffffffn) !== 49n) continue;
       const file = decodeFile(row);
       if (!file || (String(row.server_id) !== serverID && file.replaces !== serverID)) continue;
       if (!file.md5) file.md5 = resourceHash(roomid, localID, time, 49);
@@ -359,11 +366,14 @@ export async function openAccount(expected: string | null) {
   }
 
   async function media(id: string, signal: AbortSignal, openChat?: (term: string) => Promise<void>) {
-    if (id.startsWith("file.")) {
-      const file = resolveFileTarget(id);
-      const data = await fetchFile(path.dirname(dir), file, signal);
+    if (id.startsWith("file.") || id.startsWith("emoticon.")) {
+      signal.throwIfAborted();
+      const target = resolveAttachment(id);
+      const result = "hash" in target
+        ? await fetchEmoticon(path.dirname(dir), target.time, target.hash)
+        : { data: await fetchFile(path.dirname(dir), target, signal), filename: target.filename };
       if ((await session())?.dir !== dir) throw Error("WECHAT_ACCOUNT_CHANGED");
-      return { data, filename: file.filename };
+      return result;
     }
     if (!/^([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.([a-f0-9]{32})?$/.test(id)) throw Error("INVALID_REQUEST");
     const target = resolveImageTarget(id);

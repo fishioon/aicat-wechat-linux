@@ -1,11 +1,10 @@
 import { createDecipheriv, createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { tmpdir } from "node:os";
+import { convertWXGF, maxImage } from "./wxgf";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { SendUIItem } from "./wx-send";
 
-const maxImage = 10 * 1024 * 1024;
 const png = Buffer.from("89504e470d0a1a0a", "hex");
 const V2_MAGIC = Buffer.from([0x07, 0x08, 0x56, 0x32, 0x08, 0x07]);
 const V2_HEADER_SIZE = 15;
@@ -46,46 +45,6 @@ async function runDecoder(data: Buffer, input: string, output: string[]) {
     return (await proc.exited) === 0;
   } finally {
     clearTimeout(timer);
-  }
-}
-
-function wxgfFrame(data: Buffer) {
-  const vps = Buffer.from([0, 0, 1, 0x40, 1]);
-  let largest: Buffer | undefined;
-  for (let i = data.indexOf(vps, 8); i >= 0; i = data.indexOf(vps, i + vps.length)) {
-    for (const start of data[i - 1] === 0 ? [i - 1, i] : [i]) {
-      if (start < 8) continue;
-      const size = data.readUInt32BE(start - 4);
-      if (size < 24 || start + size > data.length || size <= (largest?.length ?? 0)) continue;
-      largest = data.subarray(start, start + size);
-    }
-  }
-  return largest;
-}
-
-async function convertWXGF(data: Buffer) {
-  const frame = wxgfFrame(data);
-  if (!frame) {
-    console.warn("[media] WXGF_FRAME_NOT_FOUND");
-    return;
-  }
-  const dir = await fs.promises.mkdtemp(path.join(tmpdir(), "aicat-image-"));
-  try {
-    const output = path.join(dir, "image.jpg");
-    const converted = await runDecoder(frame, "hevc", [
-      "-threads", "1", "-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p",
-      "-fs", String(maxImage), "-f", "image2", output,
-    ]);
-    if (!converted) {
-      console.warn("[media] WXGF_DECODE_FAILED");
-      return;
-    }
-    if ((await fs.promises.stat(output)).size > maxImage) return "large";
-    const jpeg = await fs.promises.readFile(output);
-    if (imageFormat(jpeg) === "jpeg" && jpeg.at(-2) === 0xff && jpeg.at(-1) === 0xd9) return jpeg;
-    console.warn("[media] WXGF_INCOMPLETE_OUTPUT");
-  } finally {
-    await fs.promises.rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -282,6 +241,41 @@ function decodeV2Dat(data: Buffer, key: ImageKeyMaterial): Buffer<ArrayBuffer> {
   return out;
 }
 
+async function decodeMedia(data: Buffer<ArrayBuffer>) {
+  if (data.toString("latin1", 0, 4) === "wxgf") {
+    const converted = await convertWXGF(data);
+    if (converted === "large") return converted;
+    if (!converted) {
+      console.warn("[media] WXGF_DECODE_FAILED");
+      return;
+    }
+    data = converted;
+  }
+  const format = imageFormat(data);
+  if (format && (await decodeImage(data, format))) return { data, format };
+  console.warn("[media]", format ? "IMAGE_DECODE_FAILED" : "IMAGE_FORMAT_UNSUPPORTED", format ?? "");
+}
+
+export async function fetchEmoticon(accountDir: string, time: number, hash: string) {
+  const date = new Date(time * 1000);
+  const month = date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0");
+  const file = path.join(fs.realpathSync(accountDir), "cache", month, "Emoticon", hash.slice(0, 2), hash);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size < 24 || fs.realpathSync(file) !== file) throw Error("MEDIA_UNAVAILABLE");
+  if (stat.size > maxImage) throw Error("MEDIA_TOO_LARGE");
+  const fd = await fs.promises.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const data = Buffer.alloc(stat.size);
+    if ((await fd.read(data, 0, data.length, 0)).bytesRead !== data.length) throw Error("MEDIA_UNAVAILABLE");
+    const image = await decodeMedia(data);
+    if (image === "large") throw Error("MEDIA_TOO_LARGE");
+    if (!image) throw Error("MEDIA_UNAVAILABLE");
+    return { ...image, preview: false };
+  } finally {
+    await fd.close();
+  }
+}
+
 async function readImage(file: string, accountDir: string, attachRoot: string, rejected: Map<string, string>) {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size < 24) return;
@@ -301,15 +295,8 @@ async function readImage(file: string, accountDir: string, attachRoot: string, r
       }
       if (data.length > maxImage) return "large";
     }
-    if (data.toString("latin1", 0, 4) === "wxgf") {
-      const jpeg = await convertWXGF(data);
-      if (jpeg === "large") return "large";
-      if (jpeg) return { data: jpeg, format: "jpeg" as const };
-    } else {
-      const format = imageFormat(data);
-      if (format && (await decodeImage(data, format))) return { data, format };
-      console.warn("[media]", format ? "IMAGE_DECODE_FAILED" : "IMAGE_FORMAT_UNSUPPORTED", format ?? "");
-    }
+    const image = await decodeMedia(data);
+    if (image) return image;
     rejected.set(file, version);
   } finally {
     await fd.close();

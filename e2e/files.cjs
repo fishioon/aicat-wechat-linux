@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
-const [, , binary, output, aicat] = process.argv;
+const [, , binary, output, aicat, mode] = process.argv;
 if (!binary || !output || !aicat || fs.existsSync(output)) throw Error("需要 AICat E2E、全新输出目录和宿主源码路径");
 const fixture = (name) => path.resolve(aicat, "e2e/fixtures", name);
 const { runE2E } = require(path.resolve(aicat, "e2e/lib/harness.cjs"));
@@ -16,7 +16,7 @@ runE2E(
   },
   async ({ home, root, rpc, check, wait, shot, launch, openRoom, stop }) => {
     const log = fs.openSync(path.join(root, "container.log"), "w");
-    const service = spawn("bun", ["e2e/fixtures/files.ts", root], { stdio: ["ignore", log, log] });
+    const service = spawn("bun", ["e2e/fixtures/files.ts", root, mode], { stdio: ["ignore", log, log] });
     fs.closeSync(log);
     try {
       const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
@@ -53,6 +53,11 @@ runE2E(
       assert(missing.file.media_id && large.file.media_id && noHash.file.media_id);
       assert(!unsafe.file);
       check("原始群消息经容器和托管插件进入 Room，类型 74 和 6 均有媒体引用，普通链接保持不变");
+      if (mode === "media") {
+        assert.equal(messages(room).filter((m) => m.image?.media_id).length, 4);
+        assert.deepEqual(messages(room).slice(-3).map((m) => m.msgtype), ["voip", "system", "emotion"]);
+        check("通话、系统通知和缺少摘要的表情保留原始消息类型");
+      }
       await rpc("UpdateRoomSettings", room.id, {
         ...room.settings,
         automatic: true,
@@ -68,6 +73,7 @@ runE2E(
       );
       check("从本地消息子类型识别文件，经资源表校验二进制原件，字节保持一致");
       check("拒绝跨群媒体引用、路径穿越、符号链接、缺失摘要和超限文件");
+      if (mode === "media") check("Agent 经 MCP 读取 1080×3430 长图、两类三帧 WXGF 表情和字节不变的 GIF");
       await wait(() => read("codex-trace.jsonl").includes("turn/completed"));
       await shot("files");
       await rpc("SetExtensionEnabled", id, false);
