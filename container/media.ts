@@ -1,6 +1,7 @@
 import { createDecipheriv, createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { SendUIItem } from "./wx-send";
 
@@ -29,17 +30,62 @@ async function decodeImage(data: Buffer, format: Format, output?: string) {
   if (format === "webp" && data.readUInt32LE(4) + 8 > data.length) return false;
   if (format === "bmp" && data.readUInt32LE(2) > data.length) return false;
   const input = format === "gif" ? "gif" : format + "_pipe";
+  return runDecoder(data, input, output
+    ? ["-threads", "1", "-c:v", "png", "-f", "image2", output]
+    : ["-f", "null", "-"]);
+}
+
+async function runDecoder(data: Buffer, input: string, output: string[]) {
   const proc = Bun.spawn([
     "ffmpeg", "-nostdin", "-v", "error", "-xerror", "-abort_on", "empty_output",
     "-protocol_whitelist", "pipe", "-f", input, "-threads", "1",
-    "-max_pixels", "40000000", "-i", "pipe:0", "-frames:v", "1",
-    ...(output ? ["-threads", "1", "-c:v", "png", "-f", "image2", output] : ["-f", "null", "-"]),
+    "-max_pixels", "40000000", "-i", "pipe:0", "-frames:v", "1", ...output,
   ], { stdin: data, stdout: "ignore", stderr: "ignore" });
   const timer = setTimeout(() => proc.kill("SIGKILL"), 10000);
   try {
     return (await proc.exited) === 0;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+function wxgfFrame(data: Buffer) {
+  const vps = Buffer.from([0, 0, 1, 0x40, 1]);
+  let largest: Buffer | undefined;
+  for (let i = data.indexOf(vps, 8); i >= 0; i = data.indexOf(vps, i + vps.length)) {
+    for (const start of data[i - 1] === 0 ? [i - 1, i] : [i]) {
+      if (start < 8) continue;
+      const size = data.readUInt32BE(start - 4);
+      if (size < 24 || start + size > data.length || size <= (largest?.length ?? 0)) continue;
+      largest = data.subarray(start, start + size);
+    }
+  }
+  return largest;
+}
+
+async function convertWXGF(data: Buffer) {
+  const frame = wxgfFrame(data);
+  if (!frame) {
+    console.warn("[media] WXGF_FRAME_NOT_FOUND");
+    return;
+  }
+  const dir = await fs.promises.mkdtemp(path.join(tmpdir(), "aicat-image-"));
+  try {
+    const output = path.join(dir, "image.jpg");
+    const converted = await runDecoder(frame, "hevc", [
+      "-threads", "1", "-c:v", "mjpeg", "-q:v", "2", "-pix_fmt", "yuvj444p",
+      "-fs", String(maxImage), "-f", "image2", output,
+    ]);
+    if (!converted) {
+      console.warn("[media] WXGF_DECODE_FAILED");
+      return;
+    }
+    if ((await fs.promises.stat(output)).size > maxImage) return "large";
+    const jpeg = await fs.promises.readFile(output);
+    if (imageFormat(jpeg) === "jpeg" && jpeg.at(-2) === 0xff && jpeg.at(-1) === 0xd9) return jpeg;
+    console.warn("[media] WXGF_INCOMPLETE_OUTPUT");
+  } finally {
+    await fs.promises.rm(dir, { recursive: true, force: true });
   }
 }
 
@@ -255,8 +301,15 @@ async function readImage(file: string, accountDir: string, attachRoot: string, r
       }
       if (data.length > maxImage) return "large";
     }
-    const format = imageFormat(data);
-    if (format && (await decodeImage(data, format))) return { data, format };
+    if (data.toString("latin1", 0, 4) === "wxgf") {
+      const jpeg = await convertWXGF(data);
+      if (jpeg === "large") return "large";
+      if (jpeg) return { data: jpeg, format: "jpeg" as const };
+    } else {
+      const format = imageFormat(data);
+      if (format && (await decodeImage(data, format))) return { data, format };
+      console.warn("[media]", format ? "IMAGE_DECODE_FAILED" : "IMAGE_FORMAT_UNSUPPORTED", format ?? "");
+    }
     rejected.set(file, version);
   } finally {
     await fd.close();
@@ -326,6 +379,7 @@ export async function fetchImage(
     signal.throwIfAborted();
     const last = Date.now() >= deadline;
     const found = await scan(last);
+    if (found?.preview) console.warn("[media] IMAGE_PREVIEW_ONLY", tooLarge ? "oversize" : "no usable full image");
     if (found) return found;
     if (last) throw Error(tooLarge ? "MEDIA_TOO_LARGE" : "MEDIA_UNAVAILABLE");
     await sleep(250, undefined, { signal });
