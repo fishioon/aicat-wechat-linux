@@ -12,6 +12,7 @@
   },
   "include": [
     "index.ts",
-    "container/*.ts"
+    "container/*.ts",
+    "e2e/fixtures/*.ts"
   ]
 }

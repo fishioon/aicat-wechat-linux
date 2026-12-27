@@ -31,3 +31,5 @@ npm pack --ignore-scripts
 容器先按 `WECHAT_DIRECT_REMARK_PATTERN` 和 `WECHAT_GROUP_REMARK_PATTERN` 筛选，默认均不过滤。直接使用 [HTTP 接口](https://github.com/fishioon/aicat/blob/main/docs/message-api.html) 时不会应用插件规则。
 
 已跳过的消息不会补录。历史消息和定时任务保留，任务可在 Room 中关闭。图片未缓存时，容器可能自动打开会话。发送成功表示界面操作完成，实际送达以微信为准。
+
+群文件需要容器内的微信先下载到当前账号的文件目录。Agent 可按消息读取不超过 50 MiB 且能校验内容的原件。文件尚未落盘或无法确认内容时返回不可用，不按文件名猜测。升级需更新容器镜像，历史记录中只有标题的链接不会自动补成附件。

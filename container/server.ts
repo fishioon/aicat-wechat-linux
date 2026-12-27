@@ -217,7 +217,18 @@ async function api(request: Request, url: URL) {
   if (request.method === "GET" && route === "media") {
     const mediaID = url.searchParams.get("media_id") ?? "";
     const acc = await requestAccount(request);
-    const { data, format, preview } = await acc.media(mediaID, request.signal, scheduleOpenChat);
+    const media = await acc.media(mediaID, request.signal, scheduleOpenChat);
+    if ("filename" in media) {
+      const name = encodeURIComponent(media.filename).replace(/['()*]/g, c => "%" + c.charCodeAt(0).toString(16));
+      return new Response(media.data, {
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Disposition": `attachment; filename*=UTF-8''${name}`,
+          "Cache-Control": "no-store",
+        },
+      });
+    }
+    const { data, format, preview } = media;
     const name = (preview ? "image-preview." : "image.") + (format === "jpeg" ? "jpg" : format);
     return new Response(data, {
       headers: {

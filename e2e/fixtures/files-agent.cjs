@@ -1,0 +1,54 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { callTool, content, emit } = require("./codex-protocol.cjs");
+
+let headers,
+  room,
+  seq = 0;
+require("node:readline")
+  .createInterface({ input: process.stdin })
+  .on("line", async (line) => {
+    const { id, method, params } = JSON.parse(line);
+    if (id === undefined) return;
+    if (method === "initialize") return emit({ id, result: { userAgent: "fixture" } });
+    if (method === "thread/start" || method === "thread/resume") {
+      room = params.cwd;
+      const prefix = "mcp_servers.aicat.http_headers.";
+      headers = Object.fromEntries(
+        Object.entries(params.config)
+          .filter(([k]) => k.startsWith(prefix))
+          .map(([k, v]) => [k.slice(prefix.length), v]),
+      );
+      return emit({ id, result: { thread: { id: "file-thread" }, model: params.model } });
+    }
+    if (method !== "turn/start") return emit({ id, result: {} });
+    emit({ id, result: { turn: { id: "file-turn" } } });
+    const history = fs.readFileSync(path.join(room, "context/messages.log"), "utf8").trim().split("\n").map(JSON.parse);
+    const other = fs.readFileSync(path.join(__dirname, "other-id"), "utf8");
+    const denied = await callTool(++seq, "messages_get_media", { media_id: other }, headers);
+    assert(denied.payload.result?.isError);
+    const results = [];
+    for (const { file } of history.filter((m) => m.file)) {
+      const { payload } = await callTool(++seq, "messages_get_media", { media_id: file.media_id }, headers);
+      if (["不存在.md", "过大.md", "缺少摘要.md"].includes(file.filename)) {
+        assert(payload.result?.isError);
+        assert.equal(
+          payload.result.content[0].text,
+          file.filename === "过大.md" ? "MEDIA_TOO_LARGE" : "MEDIA_UNAVAILABLE",
+        );
+        continue;
+      }
+      const media = content(payload);
+      assert.equal(media.filename, file.filename);
+      const bytes = fs.readFileSync(path.join(room, media.path));
+      assert.equal(bytes.length, file.filesize);
+      if (file.filename === "原件.bin") results.push(bytes.toString("hex"));
+      else results.push(bytes.toString().split("\n").at(-1));
+    }
+    await callTool(++seq, "messages_send", { text: results.join(" ") }, headers);
+    emit({
+      method: "turn/completed",
+      params: { threadId: params.threadId, turn: { id: "file-turn", status: "completed" } },
+    });
+  });

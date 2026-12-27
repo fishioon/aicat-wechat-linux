@@ -1,6 +1,6 @@
 import path from "node:path";
 import zlib from "node:zlib";
-import { imageID } from "./media";
+import { imageID, mediaScope } from "./media";
 
 export type RawContactRow = {
   username: string;
@@ -132,24 +132,48 @@ function mentionedUsers(source: string, group: boolean): string[] {
   return users;
 }
 
-function safeFilename(name: string): string {
-  const base = path.basename(name.trim()).replace(/[\x00-\x1f\x7f/\\]/g, "");
-  return base && base !== "." && base !== ".." ? base : "";
+function appMessage(content: string, localType: bigint) {
+  const appBlock = /<appmsg\b[^>]*>([\s\S]*?)<\/appmsg>/.exec(content)?.[1] ?? content;
+  const title = cleanXML(extractTag(appBlock, "title"));
+  const appType = Number(cleanXML(extractTag(appBlock, "type"))) || Number(localType >> 32n);
+  return { appBlock, title, appType };
 }
 
-function applyAppMessage(result: Record<string, unknown>, content: string, msgid: string): void {
-  const appBlock = extractTag(content, "appmsg") || content;
+function fileInfo({ appBlock, title, appType }: ReturnType<typeof appMessage>) {
+  const attachment = extractTag(appBlock, "appattach");
+  const length = Number(cleanXML(extractTag(attachment, "totallen")));
+  const filesize = Number.isSafeInteger(length) && length > 0 ? length : undefined;
+  const md5 = cleanXML(extractTag(appBlock, "md5") || extractTag(attachment, "filemd5")).toLowerCase();
+  const replaces = cleanXML(extractTag(attachment, "overwrite_newmsgid"));
+  const fileext = path.extname(title).slice(1);
+  const untypedFile = !appType && filesize && fileext && !cleanXML(extractTag(appBlock, "url")) &&
+    cleanXML(extractTag(attachment, "fileext")).toLowerCase() === fileext.toLowerCase();
+  if (appType !== 6 && appType !== 74 && !untypedFile) return;
+  if (!title || title === "." || title === ".." || /[\\/\x00-\x1f\x7f]/.test(title) || Buffer.byteLength(title) > 255) return;
+  return { filename: title, fileext, filesize, replaces, md5: /^[a-f0-9]{32}$/.test(md5) ? md5 : "" };
+}
+
+export type AppRow = Pick<RawMessageRow, "server_id" | "message_content" | "WCDB_CT_message_content" | "local_type">;
+
+export function decodeFile(row: AppRow) {
+  const content = decompressField(row.message_content, row.WCDB_CT_message_content);
+  const app = appMessage(content, row.local_type);
+  if (extractTag(app.appBlock, "refermsg")) return;
+  return fileInfo(app);
+}
+
+function applyAppMessage(result: Record<string, unknown>, content: string, row: RawMessageRow, account: string): void {
+  const app = appMessage(content, row.local_type);
+  const { appBlock, title, appType } = app;
   const referBlock = extractTag(appBlock, "refermsg");
-  const title = cleanXML(extractTag(appBlock, "title"));
   const des = cleanXML(extractTag(appBlock, "des"));
   const url = cleanXML(extractTag(appBlock, "url"));
-  const appType = Number.parseInt(cleanXML(extractTag(appBlock, "type")), 10) || 0;
 
   if (referBlock) {
     result.msgtype = "text";
     result.text = { content: title };
     const parent = cleanXML(extractTag(referBlock, "svrid"));
-    if (parent && parent.length <= 256 && parent !== msgid) {
+    if (parent && parent.length <= 256 && parent !== result.msgid) {
       result.reply_to = parent;
     }
     return;
@@ -161,15 +185,11 @@ function applyAppMessage(result: Record<string, unknown>, content: string, msgid
     return;
   }
 
-  if (appType === 6) {
-    const filename = safeFilename(title);
-    if (!filename) {
-      result.msgtype = "link";
-      result.link = { title: title || undefined, description: des || undefined, link_url: url || undefined };
-      return;
-    }
+  const file = fileInfo(app);
+  if (file) {
+    const media_id = ["file", mediaScope(account, row.roomid), row.local_id, row.create_time, row.server_id].join(".");
     result.msgtype = "file";
-    result.file = { filename, fileext: path.extname(filename).replace(/^\./, "") };
+    result.file = { media_id, filename: file.filename, fileext: file.fileext, filesize: file.filesize };
     return;
   }
 
@@ -268,7 +288,7 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
       };
       break;
     case 49:
-      applyAppMessage(result, content, msgid);
+      applyAppMessage(result, content, row, account);
       break;
     case 10002:
       result.msgtype = "revoke";

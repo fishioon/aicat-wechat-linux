@@ -6,21 +6,27 @@ import subprocess
 import tempfile
 
 
-def registration(aicat, output, binary, skip_build, registration_only):
+def run(aicat, output, binary, skip_build, mode):
+    scope = {
+        'registration': 'AICat HTTP 渠道配置',
+        'managed': 'Linux 微信托管插件与模拟 HTTP 服务',
+        'files': 'Linux 微信容器服务、模拟消息库、托管插件和 Room 附件读取',
+    }[mode]
+    scenario = 'files' if mode == 'files' else 'registration'
     desktop = Path(binary).resolve() if binary else aicat / 'bin/aicat-e2e'
     report = {
-        'scope': 'AICat HTTP 渠道配置' if registration_only else 'Linux 微信托管插件与模拟 HTTP 服务',
+        'scope': scope,
         'passed': False,
         'liveAcceptance': 'not_run',
         'desktop': str(desktop),
     }
     try:
-        with (output / 'registration.log').open('w') as log:
+        with (output / f'{scenario}.log').open('w') as log:
             if not binary and not skip_build:
                 subprocess.run(['make', 'e2e-build'], cwd=aicat, check=True,
                                stdout=log, stderr=subprocess.STDOUT)
             subprocess.run(
-                ['node', 'e2e/registration.cjs', str(desktop), str(output / 'desktop'), str(aicat), "registration" if registration_only else "managed"],
+                ['node', f'e2e/{scenario}.cjs', str(desktop), str(output / 'desktop'), str(aicat), mode],
                 env={**os.environ, 'AICAT_PLAYWRIGHT': str(aicat / 'e2e/node_modules/playwright')},
                 stdout=log, stderr=subprocess.STDOUT, check=True,
             )
@@ -41,12 +47,16 @@ def main():
     parser.add_argument('--aicat', default=str(package.parent / 'aicat'))
     parser.add_argument('--output')
     parser.add_argument('--skip-build', action='store_true')
-    parser.add_argument('--registration-only', action='store_true',
-                        help='仅检查 AICat HTTP 渠道配置，不启用渠道或登录微信')
+    parser.set_defaults(mode='managed')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--files-only', dest='mode', action='store_const', const='files',
+                       help='仅验证隔离群文件读取和 MCP 回复')
+    modes.add_argument('--registration-only', dest='mode', action='store_const', const='registration',
+                       help='仅检查 AICat HTTP 渠道配置，不启用渠道或登录微信')
     parser.add_argument('--desktop', help='注册检查使用的 AICat E2E 可执行文件')
     args = parser.parse_args()
     aicat = Path(args.aicat).resolve()
-    if args.desktop and not args.registration_only:
+    if args.desktop and args.mode != 'registration':
         parser.error('--desktop 仅用于 --registration-only')
     desktop_binary = Path(args.desktop).resolve() if args.desktop else None
     output = Path(args.output).resolve() if args.output else None
@@ -59,7 +69,7 @@ def main():
     else:
         (package / 'build').mkdir(exist_ok=True)
         output = Path(tempfile.mkdtemp(prefix='e2e-', dir=package / 'build'))
-    raise SystemExit(registration(aicat, output, desktop_binary, args.skip_build, args.registration_only))
+    raise SystemExit(run(aicat, output, desktop_binary, args.skip_build, args.mode))
 
 
 if __name__ == '__main__':

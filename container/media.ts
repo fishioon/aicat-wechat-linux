@@ -331,3 +331,80 @@ export async function fetchImage(
     await sleep(250, undefined, { signal });
   }
 }
+
+const maxInboundFile = 50 * 1024 * 1024;
+
+export async function fetchFile(
+  accountDir: string,
+  file: { filename: string; filesize?: number; md5: string },
+  signal: AbortSignal,
+) {
+  const { filename, filesize, md5 } = file;
+  if (filesize && filesize > maxInboundFile) throw Error("MEDIA_TOO_LARGE");
+  if (!md5) throw Error("MEDIA_UNAVAILABLE");
+  const root = path.join(fs.realpathSync(accountDir), "msg", "file");
+  const normalized = filename.normalize();
+  const { name, ext } = path.parse(normalized);
+  const listings = new Map<string, { mtime: number; names: string[] }>();
+
+  function matches(entry: string) {
+    const value = entry.normalize();
+    if (value === normalized) return true;
+    if (!value.startsWith(name) || !value.endsWith(ext)) return false;
+    return /^ ?\(\d+\)$/.test(value.slice(name.length, value.length - ext.length));
+  }
+
+  const rejected = new Map<string, string>();
+
+  async function read(candidate: string) {
+    signal.throwIfAborted();
+    const stat = await fs.promises.lstat(candidate);
+    if (!stat.isFile() || !stat.size || (filesize && stat.size !== filesize)) return;
+    if (stat.size > maxInboundFile) throw Error("MEDIA_TOO_LARGE");
+    const version = [stat.ino, stat.size, stat.ctimeMs].join(".");
+    if (rejected.get(candidate) === version || await fs.promises.realpath(candidate) !== candidate) return;
+    const fd = await fs.promises.open(candidate, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const current = await fd.stat();
+      if (!current.isFile() || current.ino !== stat.ino || current.dev !== stat.dev || current.size !== stat.size) return;
+      const data = Buffer.alloc(stat.size);
+      for (let offset = 0; offset < data.length;) {
+        signal.throwIfAborted();
+        const { bytesRead } = await fd.read(data, offset, data.length - offset, offset);
+        if (!bytesRead) return;
+        offset += bytesRead;
+      }
+      if (createHash("md5").update(data).digest("hex") === md5) return data;
+      rejected.set(candidate, version);
+    } finally {
+      await fd.close();
+    }
+  }
+
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    signal.throwIfAborted();
+    try {
+      if (await fs.promises.realpath(root) !== root) throw Error("MEDIA_UNAVAILABLE");
+      const months = (await fs.promises.readdir(root)).filter(m => /^\d{4}-\d\d$/.test(m)).sort().reverse();
+      for (const month of months) {
+        const dir = path.join(root, month);
+        const stat = await fs.promises.lstat(dir);
+        if (!stat.isDirectory()) continue;
+        let listing = listings.get(dir);
+        if (!listing || listing.mtime !== stat.mtimeMs) {
+          listing = { mtime: stat.mtimeMs, names: (await fs.promises.readdir(dir)).filter(matches) };
+          listings.set(dir, listing);
+        }
+        for (const entry of listing.names) {
+          const data = await read(path.join(dir, entry));
+          if (data) return data;
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (Date.now() >= deadline) throw Error("MEDIA_UNAVAILABLE");
+    await sleep(500, undefined, { signal });
+  }
+}

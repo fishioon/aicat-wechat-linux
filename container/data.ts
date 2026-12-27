@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { decodeMessage, toRoom, type RawContactRow, type RawMessageRow } from "./decode";
-import { fetchImage, hasFullImage, mediaScope, resourceMD5 } from "./media";
+import { decodeFile, decodeMessage, toRoom, type AppRow, type RawContactRow, type RawMessageRow } from "./decode";
+import { fetchFile, fetchImage, hasFullImage, mediaScope, resourceMD5 } from "./media";
 import { readRows } from "./wx-db-proxy";
 import { checkMainWindow } from "./wx-send";
 
@@ -295,31 +295,60 @@ export async function openAccount(expected: string | null) {
     return { cursor: String(next), messages, room_remarks };
   }
 
+  function resourceHash(roomid: string, localID: string, time: string, type: number) {
+    const resource = "message/message_resource.db";
+    if (!keys[resource] || !fs.existsSync(path.join(dir, resource))) return "";
+    const row = query<{ packed_info: Buffer | null }>(
+      resource,
+      `SELECT r.packed_info FROM MessageResourceInfo r JOIN ChatName2Id c ON c.rowid=r.chat_id
+        WHERE c.user_name=? AND r.message_local_id=? AND r.message_create_time=?
+          AND (r.message_local_type & 4294967295)=? ORDER BY r.rowid DESC LIMIT 1`,
+      [roomid, BigInt(localID), BigInt(time), type],
+    )[0];
+    return resourceMD5(row?.packed_info);
+  }
+
+  function resolveFileTarget(id: string) {
+    const match = /^file\.([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.(\d{1,19})$/.exec(id);
+    if (!match) throw Error("INVALID_REQUEST");
+    const [, scope, localID, time, serverID] = match;
+    const contact = enabledContacts().find((row) => mediaScope(account, row.username) === scope);
+    if (!contact || !containerAllows(contact.username, contact.remark)) throw Error("MEDIA_UNAVAILABLE");
+    const roomid = contact.username;
+    const table = "Msg_" + createHash("md5").update(roomid).digest("hex");
+    for (const shard of fs.readdirSync(path.join(dir, "message")).filter(isMessageShard)) {
+      const rel = "message/" + shard;
+      if (!query(rel, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [table]).length) continue;
+      const row = query<AppRow>(
+        rel,
+        `SELECT server_id, local_type, message_content, WCDB_CT_message_content FROM [${table}]
+          WHERE local_id=? AND create_time=? AND (local_type & 4294967295)=49`,
+        [BigInt(localID), BigInt(time)],
+      )[0];
+      if (!row) continue;
+      const file = decodeFile(row);
+      if (!file || (String(row.server_id) !== serverID && file.replaces !== serverID)) continue;
+      if (!file.md5) file.md5 = resourceHash(roomid, localID, time, 49);
+      return file;
+    }
+    throw Error("MEDIA_UNAVAILABLE");
+  }
+
   function resolveImageTarget(id: string) {
     const match = /^([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.([a-f0-9]{32})?$/.exec(id);
     if (!match) return null;
     const [, scope, localID, time, md5] = match;
     const roomid = enabledContacts().find((row) => mediaScope(account, row.username) === scope)?.username;
     if (!roomid) return null;
-    const resource = "message/message_resource.db";
-    let resourceHash = "";
-    function hashes() {
-      if (!resourceHash && keys[resource] && fs.existsSync(path.join(dir, resource))) {
-        try {
-          const row = query<{ packed_info: Buffer | null }>(
-            resource,
-            `SELECT r.packed_info FROM MessageResourceInfo r JOIN ChatName2Id c ON c.rowid=r.chat_id
-              WHERE c.user_name=? AND r.message_local_id=? AND r.message_create_time=?
-                AND (r.message_local_type & 4294967295)=3 ORDER BY r.rowid DESC LIMIT 1`,
-            [roomid, BigInt(localID), BigInt(time)],
-          )[0];
-          resourceHash = resourceMD5(row?.packed_info);
-        } catch (error) {
-          if (!md5 || !(error instanceof Error) || error.message !== "WECHAT_READ_FAILED") throw error;
-        }
+    let hash = "";
+    const hashes = () => {
+      try {
+        hash ||= resourceHash(roomid, localID, time, 3);
+      } catch (error) {
+        if (!md5 || !(error instanceof Error) || error.message !== "WECHAT_READ_FAILED") throw error;
       }
-      return [...new Set([md5, resourceHash].filter(Boolean))];
-    }
+      return [...new Set([md5, hash].filter(Boolean))];
+    };
     return { roomid, hashes };
   }
 
@@ -330,6 +359,12 @@ export async function openAccount(expected: string | null) {
   }
 
   async function media(id: string, signal: AbortSignal, openChat?: (term: string) => Promise<void>) {
+    if (id.startsWith("file.")) {
+      const file = resolveFileTarget(id);
+      const data = await fetchFile(path.dirname(dir), file, signal);
+      if ((await session())?.dir !== dir) throw Error("WECHAT_ACCOUNT_CHANGED");
+      return { data, filename: file.filename };
+    }
     if (!/^([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.([a-f0-9]{32})?$/.test(id)) throw Error("INVALID_REQUEST");
     const target = resolveImageTarget(id);
     if (!target) throw Error("MEDIA_UNAVAILABLE");
