@@ -20,8 +20,8 @@
     "channel_id": "wechat",
     "entry": "index.ts",
     "scenes": {
-      "direct": "微信私聊，纯文本。可发布时，长文、报告和表格优先做成手机网页，回复摘要和链接。",
-      "group": "微信群聊，纯文本，避免刷屏。可发布时，长文、报告和表格优先做成手机网页，群里发结论和链接。"
+      "direct": "微信私聊，纯文本。较长或深入的内容默认做成适合手机阅读的图文网页，按需用图解、表格或图表说明。聊天中只用一两句说清结论并附链接，细节留在正文。无法公开发布时用附件代替链接。",
+      "group": "微信群聊，纯文本，避免刷屏。较长或深入的内容默认做成适合手机阅读的图文网页，按需用图解、表格或图表说明。群里只用一两句说清结论并附链接，细节留在正文。无法公开发布时用附件代替链接。"
     },
     "fields": [
       {
@@ -33,39 +33,21 @@
         "placeholder": "http://127.0.0.1:8080"
       },
       {
-        "key": "username",
-        "label": "账号",
-        "type": "string",
-        "required": true
-      },
-      {
         "key": "password",
         "label": "服务 Token",
         "type": "secret",
         "required": true
       },
       {
-        "key": "direct_remark_pattern",
-        "section": "消息同步",
-        "label": "私聊备注正则",
-        "type": "string",
-        "required": false,
-        "hint": {
-          "zh-Hans": "留空同步全部私聊。填写后仅同步对方备注匹配正则的私聊。",
-          "en": "Leave blank to sync all direct chats. Otherwise only matching contact remarks are included."
-        },
-        "input": "regex"
-      },
-      {
         "key": "group_remark_pattern",
-        "section": "消息同步",
+        "section": "群聊发送",
         "label": "群聊备注正则",
         "type": "string",
         "required": false,
         "defaultValue": "^ai\\.",
         "hint": {
-          "zh-Hans": "只匹配本人设置的群备注。清空后停止同步和发送群消息。",
-          "en": "Matches your private group remark. Clear to stop syncing and sending group messages."
+          "zh-Hans": "仅允许向本人备注匹配此正则的群发送消息。留空禁止群聊发送。",
+          "en": "Allow sending only to groups whose private remark matches. Leave blank to disable group sending."
         },
         "input": "regex"
       }

@@ -10,7 +10,6 @@ type Session = {
   token: string;
   upstream: string;
   desktop: boolean;
-  direct: RegExp | null;
   group: RegExp | null;
 };
 
@@ -33,8 +32,7 @@ function matches(rule: RegExp | null, remark: unknown) {
 }
 
 async function connect(request: Request) {
-  const { username, password, config } = (await request.json()) as {
-    username: string;
+  const { password, config } = (await request.json()) as {
     password: string;
     config: Record<string, unknown>;
   };
@@ -52,9 +50,8 @@ async function connect(request: Request) {
     return fail("远程微信服务必须使用 HTTPS，地址中不能包含凭据、查询参数或片段", 400);
   }
   const endpoint = url.href.replace(/\/+$/, "");
-  let direct, group;
+  let group;
   try {
-    direct = pattern(config.direct_remark_pattern ?? "");
     group = pattern(config.group_remark_pattern ?? "^ai\\.");
   } catch {
     return fail("备注正则无效", 400);
@@ -64,12 +61,11 @@ async function connect(request: Request) {
     redirect: "error",
     signal: request.signal,
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ password }),
   });
   if (!reply.ok && reply.status !== 503) return reply;
   const info = (await reply.json()) as {
     channel_id: string;
-    username: string;
     account_id: string;
     capabilities: string[];
     token: string;
@@ -83,13 +79,13 @@ async function connect(request: Request) {
     }
     return Response.json(info, { status: reply.status });
   }
-  if (info.channel_id !== "wechat" || info.username !== username || !info.account_id || !info.token) {
+  if (info.channel_id !== "wechat" || typeof info.account_id !== "string" || !info.account_id.trim() || !info.token) {
     return fail("微信服务或账号不匹配", 409);
   }
-  if (!info.capabilities?.includes("room_remarks")) return fail("请升级微信容器以提供会话备注", 409);
+  if (!info.capabilities?.includes("room_remarks")) return fail("请升级微信容器以支持群发送前的备注核对", 409);
   const desktop = info.url === "/v1/desktop";
   if (!desktop) delete info.url;
-  active = { endpoint, token: randomBytes(24).toString("hex"), upstream: info.token, desktop, direct, group };
+  active = { endpoint, token: randomBytes(24).toString("hex"), upstream: info.token, desktop, group };
   return Response.json({ ...info, token: active.token });
 }
 
@@ -122,24 +118,6 @@ async function handle(request: Request, session: Session) {
       return fail("微信网页地址无效", 502);
     return Response.json({ url: target.href }, { headers: { "Cache-Control": "no-store" } });
   }
-  if (route === "GET /v1/messages") {
-    const reply = await upstream(url.pathname + url.search);
-    if (!reply.ok) return reply;
-    const { cursor, messages, room_remarks } = (await reply.json()) as {
-      cursor: string;
-      messages: { roomid: string }[];
-      room_remarks?: Record<string, string>;
-    };
-    if (messages.some(({ roomid }) => !room_remarks || !Object.hasOwn(room_remarks, roomid))) {
-      return fail("微信服务未返回会话备注", 502);
-    }
-    const accepted = messages.filter(({ roomid }) => {
-      const remark = room_remarks?.[roomid];
-      if (roomid.endsWith("@chatroom")) return matches(session.group, remark);
-      return !session.direct || matches(session.direct, remark);
-    });
-    return Response.json({ cursor, messages: accepted });
-  }
   if (route === "POST /v1/messages") {
     const message = (await request.json()) as { roomid: string; expected_remark?: string };
     if (!message.roomid) return fail("INVALID_REQUEST", 400);
@@ -154,7 +132,7 @@ async function handle(request: Request, session: Session) {
     }
     return upstream(url.pathname, JSON.stringify(message));
   }
-  if (route === "GET /v1/room" || route === "GET /v1/media") return upstream(url.pathname + url.search);
+  if (route === "GET /v1/messages" || route === "GET /v1/room" || route === "GET /v1/media") return upstream(url.pathname + url.search);
   if (route === "POST /v1/media" && request.body) return upstream(url.pathname, request.body);
   return fail("NOT_FOUND", 404);
 }

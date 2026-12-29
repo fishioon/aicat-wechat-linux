@@ -9,8 +9,7 @@ if (!binary || !output || !aicat || fs.existsSync(output)) {
 }
 const { runE2E } = require(path.join(aicat, "e2e/lib/harness.cjs"));
 const username = "login-alias";
-const httpId = "http@wechat:" + username;
-let id = httpId;
+const id = "channel@wechat:wxid_fixture";
 const token = crypto.randomBytes(32).toString("hex");
 
 const { execFileSync } = require("node:child_process");
@@ -74,7 +73,7 @@ runE2E(
         return res.end("{}");
       }
       if (req.method !== "POST" || req.url !== "/v1/connect") return res.writeHead(404).end();
-      if (input.password !== token || input.username !== username) return res.writeHead(401).end();
+      if (input.password !== token || "username" in input) return res.writeHead(401).end();
       connections.push(Object.keys(input).sort());
       return res.end(
         JSON.stringify({
@@ -97,20 +96,20 @@ runE2E(
       require(path.join(fixtures, "room-provider.cjs")).seedRoomProvider(home);
       const codex = require(path.join(fixtures, "codex-launcher.cjs")).installCodex(root);
       fs.copyFileSync(path.join(fixtures, "codex-agent.cjs"), path.join(root, "codex-agent.cjs"));
-      fs.appendFileSync(
-        path.join(home, "aicat.yaml"),
-        "messageExecution:\n  codexBinary: " + JSON.stringify(codex) + "\n",
-      );
+      const {startWithCodex}=require(path.join(fixtures,"codex-launcher.cjs"));
+      await startWithCodex(root,extraEnv=>launch({extraEnv}),rpc,codex);
+    } else {
+      await launch();
     }
-    await launch();
     page.setDefaultTimeout(7000);
     const credentials = path.join(
       home,
       "credentials",
-      "channels",
-      "http@wechat",
-      crypto.createHash("sha256").update(username).digest("hex") + ".json",
+      "accounts",
+      "wechat",
+      crypto.createHash("sha256").update("wxid_fixture").digest("hex") + ".json",
     );
+    const address = "http://127.0.0.1:" + fixturePort;
     const channel = async () => (await rpc("State")).messageChannels?.[id];
     const verifyStored = async () => {
       const state = await rpc("State");
@@ -118,7 +117,7 @@ runE2E(
       assert(ext && !ext.enabled && !ext.enabling);
       assert.equal(state.messageChannels[id].configured, true);
       assert.equal(state.messageChannels[id].accountId, "wxid_fixture");
-      assert.equal(state.messageChannels[id].endpoint, address);
+      assert.equal(state.messageChannels[id].endpoint, managed ? undefined : address);
       assert.equal(fs.statSync(credentials).mode & 0o777, 0o600);
       assert(fs.readFileSync(credentials, "utf8").includes(token));
       assert(!JSON.stringify(state).includes(token));
@@ -128,37 +127,21 @@ runE2E(
     assert(!fs.existsSync(credentials));
     check("全新 AICat Home 中没有 Linux 微信渠道和凭据");
     await page.locator("#nav-extensions").click();
-    await page.locator("#extensions-all").click();
-    await page.locator("#channel-package-add").click();
-    await page.getByText("接入 HTTP 消息源", { exact: true }).click();
-    const address = "http://127.0.0.1:" + fixturePort;
-    await page.locator("#http-add-url").fill(address);
-    await page.locator("#http-add-username").fill(username);
-    assert.equal(await page.locator("#http-add-token").getAttribute("type"), "password");
-    await page.locator("#http-add-token").fill(token);
-    await page.locator("#http-channel-add").click();
-    await page.locator("#http-channel-settings").waitFor();
-    assert.equal(await page.locator("#http-channel-token").inputValue(), "");
-    await verifyStored();
-    check("从 HTTP 表单添加渠道且保持停用，凭据文件权限为 0600，配置和界面状态不含 Token");
     if (managed) {
       const [pkg] = JSON.parse(
         execFileSync("npm", ["pack", "--ignore-scripts", "--json", "--pack-destination", root]),
       );
       await rpc("InstallExtensionSource", { source: path.join(root, pkg.filename) });
-      await rpc("RemoveHTTPChannel", id);
-      id = "wechat-linux:" + username;
       await page.locator("#extension-wechat-linux").click();
-      await page.locator("#channel-username").fill(username);
+      assert.equal(await page.locator("#channel-username").count(),0);
       await page.locator("#channel-endpoint").fill(address);
       await page.locator("#channel-password").fill(token);
       const direct = page.locator("#channel-direct_remark_pattern");
       const group = page.locator("#channel-group_remark_pattern");
-      assert.equal(await direct.inputValue(), "");
+      assert.equal(await direct.count(), 0);
       assert.equal(await group.inputValue(), "^ai\\.");
-      await direct.fill("[");
-      assert.equal(await direct.evaluate((input) => input.checkValidity()), false);
-      await direct.fill("^vip\\.[0-9]+$");
+      await group.fill("[");
+      assert.equal(await group.evaluate((input) => input.checkValidity()), false);
       await group.fill("^(team|lab)\\.");
       await shot("managed");
       await page.locator("#native-channel-settings button.primary").click();
@@ -190,9 +173,8 @@ runE2E(
       const web = page.locator('[data-account="' + id + '"] .open-web');
       await web.waitFor();
       assert.equal(pages, 0);
-      await group.waitFor();
+      assert.equal(await group.inputValue(), "^(team|lab)\\.");
       assert(await group.isDisabled());
-      assert.equal(await group.inputValue(),"^(team|lab)\\.");
       await shot("managed-connected");
       await page.setViewportSize({ width: 860, height: 800 });
       assert(await web.evaluate(el => el.getBoundingClientRect().right <= window.innerWidth));
@@ -203,47 +185,61 @@ runE2E(
       assert(!JSON.stringify(await channel()).includes("viewer-"));
       check("托管插件按账号转交网页授权，浏览器仅收到容器一次性地址");
       const rooms = await rpc("ListRooms");
-      assert.deepEqual(rooms.map((r) => r.conversation).sort(), ["g@chatroom", "p"]);
-      assert(connections.length >= 3 && connections.every((keys) => keys.join(",") === "password,username"));
-      check("容器只收到账号和密码，插件只让备注匹配的私聊和群聊进入 Room");
+      assert.deepEqual(rooms.map((r) => r.conversation).sort(), Object.keys(remarks).sort());
+      assert(connections.length >= 2 && connections.every((keys) => keys.join(",") === "password"));
+      check("容器只收到服务 Token，所有私聊和群聊都进入 Room");
       const directRoom = rooms.find((r) => r.conversation === "p");
-      await rpc("UpdateRoomSettings", directRoom.id, {
-        ...directRoom.settings,
-        automatic: true,
-        model: "fixture/room-a",
-      });
+      await rpc("UpdateRoomSettings", directRoom.id, { model: "fixture/room-a" });
+      const directSwitch = page.locator("#account-direct-automatic");
+      await directSwitch.click();
+      await wait(async () => (await rpc("ReadRoomByID", directRoom.id)).settings.automatic);
+      assert(!(await channel()).triggerDefaults.group.automatic);
       batch = 2;
       await wait(() => sent.length === 1, 20000);
       assert.equal(sent[0].roomid, "p");
       assert.equal(sent[0].text.content, "MCP reply p2");
-      check("模拟私聊经 Room 和 Agent 触发 MCP 显式回复，模拟服务收到正确目标和内容");
+      check("启用账号私聊后，单独设过模型的 Room 继承触发规则，模拟服务收到正确的 MCP 回复");
+      await directSwitch.click();
+      await wait(async () => !(await rpc("ReadRoomByID", directRoom.id)).settings.automatic);
       batch = 3;
       await wait(() => cursors.includes("3"));
-      assert.equal((await rpc("ListRooms")).length, 2);
+      assert.equal((await rpc("ListRooms")).length, Object.keys(remarks).length);
       await rpc("SetExtensionEnabled", id, false);
       cursors.length = 0;
       await rpc("SetExtensionEnabled", id, true);
       await wait(() => cursors.length);
       assert.equal(cursors[0], "3");
-      check("整页消息被过滤时仍推进游标，重连从已保存的进度继续");
+      assert.equal(sent.length, 1);
+      check("关闭账号私聊后，无备注消息仍推进游标，重连不补发");
       await rpc("SetExtensionEnabled", id, false);
-      await rpc("RemoveHTTPChannel", id);
-      id = httpId;
-      await rpc("RegisterHTTPChannel", "", "", address, username, token);
+      const existing=await rpc("RegisterHTTPChannel", "", "", address, token);
+      assert(existing.existing && existing.id === id);
+      assert.equal((await rpc("ReadExtensionConfig",id)).settings.group_remark_pattern,"^(team|lab)\\.");
+      check("重复接入同一 HTTP 账号保留原插件及发送规则");
+    } else {
+      await page.locator("#extensions-all").click();
+      await page.locator("#channel-package-add").click();
+      await page.getByText("接入 HTTP 消息源", { exact: true }).click();
+      await page.locator("#http-add-url").fill(address);
+      assert.equal(await page.locator("#http-add-username").count(),0);
+      assert.equal(await page.locator("#http-add-token").getAttribute("type"), "password");
+      await page.locator("#http-add-token").fill(token);
+      await page.locator("#http-channel-add").click();
+      await page.locator("#http-channel-settings").waitFor();
+      await page.locator("#account-direct-automatic").click();
+      await wait(async () => (await channel()).triggerDefaults.direct.automatic);
+      assert(!(await channel()).triggerDefaults.group.automatic);
+      check("直接接入的 HTTP 账号也可独立设置私聊和群聊默认值");
+      assert.equal(await page.locator("#http-channel-token").inputValue(), "");
+      await verifyStored();
+      check("从 HTTP 表单添加渠道且保持停用，凭据文件权限为 0600，配置和界面状态不含 Token");
     }
     await stop();
     await launch();
     await verifyStored();
+    assert.equal((await channel()).triggerDefaults.direct.automatic, !managed);
     check("重启后配置仍存在，渠道保持停用");
-    await rpc("RemoveHTTPChannel", id);
-    await wait(async () => !(await channel()));
-    assert(!fs.existsSync(credentials));
-    await stop();
-    await launch();
-    assert.equal(await channel(), undefined);
-    assert(!fs.existsSync(credentials));
-    check("移除后凭据已清理，重启后渠道没有恢复");
-    await shot("removed");
+    await shot("disabled");
     await stop();
     assert(!fs.readFileSync(path.join(root, "app.log"), "utf8").includes(token));
     check("应用日志没有记录 Token");

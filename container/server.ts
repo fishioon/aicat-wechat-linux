@@ -30,7 +30,6 @@ function loadToken(): string {
 }
 const token = loadToken();
 const tokenBuf = Buffer.from(token);
-const expectedUsername = process.env.WECHAT_USERNAME?.trim() || "";
 const maxFile = 32 * 1024 * 1024;
 const longPollMs = 30000;
 const json = (value: unknown, status = 200) =>
@@ -145,10 +144,8 @@ async function api(request: Request, url: URL) {
   const route = url.pathname.slice(4);
 
   if (request.method === "POST" && route === "connect") {
-    const body = (await request.json().catch(() => ({}))) as { username?: string; password?: string };
-    const username = typeof body.username === "string" ? body.username.trim() : "";
+    const body = (await request.json().catch(() => ({}))) as { password?: string };
     const password = typeof body.password === "string" ? body.password : "";
-    if (!username || (expectedUsername && username !== expectedUsername)) return fail("INVALID_REQUEST", 400);
     if (!secretEqual(password, tokenBuf)) return fail("SERVICE_UNAUTHORIZED", 401);
     const current = await session();
     if (!current) {
@@ -166,15 +163,11 @@ async function api(request: Request, url: URL) {
     }
     const acc = await openAccount(current.account);
     const self = acc.selfInfo();
-    const matched = expectedUsername
-      ? username === expectedUsername
-      : username === current.account || (self.alias !== "" && username === self.alias);
-    if (!matched) return fail("WECHAT_ACCOUNT_CHANGED", 409);
     active ??= { token: Buffer.from(randomBytes(24).toString("hex")), account: current.account };
     return json({
       channel_id: "wechat",
       url: "/v1/desktop",
-      username,
+      username: self.alias || self.name || undefined,
       name: "微信",
       token: active.token.toString(),
       icon,

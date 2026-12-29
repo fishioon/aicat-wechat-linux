@@ -16,7 +16,6 @@ const dbDir = path.join(account, "db_storage");
 const month = path.join(account, "msg/file/2026-12");
 process.env.WEBOX_HOME = process.env.WEBOX_STATE_DIR = state;
 process.env.WECHAT_TOKEN = randomUUID();
-process.env.WECHAT_USERNAME = bot;
 process.env.WECHAT_GROUP_REMARK_PATTERN = "^ai\\.";
 fs.mkdirSync(month, { recursive: true });
 fs.mkdirSync(path.join(dbDir, "message"), { recursive: true });
@@ -161,7 +160,6 @@ Bun.serve = (opts) => {
   fs.writeFileSync(
     path.join(root, "fixture.json"),
     JSON.stringify({
-      username: bot,
       password: process.env.WECHAT_TOKEN,
       endpoint: server.url.origin,
       secret,
