@@ -12,7 +12,7 @@ runE2E(
     scenario: "wechat-linux-files",
     autoLaunch: false,
     config:
-      "roomDefaults:\n  automatic: false\nsystemProxy:\n  enabled: false\nextensions:\n  traffic:\n    enabled: false\n",
+      "roomDefaults:\n  agent: codex\n  automatic: false\nsystemProxy:\n  enabled: false\nextensions:\n  codex:\n    defaultModel: fixture/room-a\n  traffic:\n    enabled: false\n",
   },
   async ({ home, root, rpc, check, wait, shot, launch, openRoom, stop }) => {
     const log = fs.openSync(path.join(root, "container.log"), "w");
@@ -21,7 +21,8 @@ runE2E(
     try {
       const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
       const { secret, ...values } = await wait(() => JSON.parse(read("fixture.json")));
-      require(fixture("room-provider.cjs")).seedRoomProvider(home);
+      const providers = require(fixture("room-provider.cjs")).seedRoomProvider(home);
+      fs.appendFileSync(path.join(home, "aicat.yaml"), "providers: " + JSON.stringify(providers) + "\n");
       fs.copyFileSync(fixture("codex-protocol.cjs"), path.join(root, "codex-protocol.cjs"));
       const agent = path.join(root, "files-agent.cjs");
       fs.copyFileSync(path.join(__dirname, "fixtures/files-agent.cjs"), agent);

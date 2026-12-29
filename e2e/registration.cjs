@@ -88,12 +88,13 @@ runE2E(
       );
     },
     config:
-      "roomDefaults:\n  automatic: false\nsystemProxy:\n  enabled: false\nextensions:\n  traffic:\n    enabled: false\n",
+      "roomDefaults:\n  agent: codex\n  automatic: false\nsystemProxy:\n  enabled: false\nextensions:\n  codex:\n    defaultModel: fixture/room-a\n  traffic:\n    enabled: false\n",
   },
   async ({ home, root, fixturePort, page, rpc, check, wait, shot, stop, launch }) => {
     if (managed) {
       const fixtures = path.join(aicat, "e2e/fixtures");
-      require(path.join(fixtures, "room-provider.cjs")).seedRoomProvider(home);
+      const providers = require(path.join(fixtures, "room-provider.cjs")).seedRoomProvider(home);
+      fs.appendFileSync(path.join(home, "aicat.yaml"), "providers: " + JSON.stringify(providers) + "\n");
       const codex = require(path.join(fixtures, "codex-launcher.cjs")).installCodex(root);
       fs.copyFileSync(path.join(fixtures, "codex-agent.cjs"), path.join(root, "codex-agent.cjs"));
       const {startWithCodex}=require(path.join(fixtures,"codex-launcher.cjs"));
@@ -133,9 +134,14 @@ runE2E(
       );
       await rpc("InstallExtensionSource", { source: path.join(root, pkg.filename) });
       await page.locator("#extension-wechat-linux").click();
+      await page.locator("#add-account").click();
       assert.equal(await page.locator("#channel-username").count(),0);
       await page.locator("#channel-endpoint").fill(address);
       await page.locator("#channel-password").fill(token);
+      assert.equal(await page.locator("#channel-group_remark_pattern").count(), 0);
+      await page.locator("#native-channel-settings button.primary").click();
+      await page.locator('[data-account="' + id + '"]').waitFor();
+      await page.locator("#native-channel-settings summary").click();
       const direct = page.locator("#channel-direct_remark_pattern");
       const group = page.locator("#channel-group_remark_pattern");
       assert.equal(await direct.count(), 0);
@@ -149,7 +155,7 @@ runE2E(
         async () =>
           (await rpc("ReadExtensionConfig", id)).settings?.group_remark_pattern === "^(team|lab)\\.",
       );
-      check("实际安装托管插件，添加账号时显示默认正则、检查语法并保存自定义规则");
+      check("实际安装托管插件，添加账号后显示默认正则、检查语法并保存自定义规则");
       await stop();
       await launch();
       assert(!(await channel()).endpoint);
