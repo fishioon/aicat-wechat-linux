@@ -1,6 +1,5 @@
 import path from "node:path";
 import zlib from "node:zlib";
-import { imageID, mediaScope } from "./media";
 
 export type RawContactRow = {
   username: string;
@@ -155,6 +154,28 @@ function fileInfo({ appBlock, title, appType }: ReturnType<typeof appMessage>) {
 
 export type AppRow = Pick<RawMessageRow, "server_id" | "message_content" | "WCDB_CT_message_content" | "local_type">;
 
+function mediaID(row: RawMessageRow) {
+  const ref = { v: 2, roomid: row.roomid, msgid: String(row.server_id), local: String(row.local_id), time: String(row.create_time) };
+  return Buffer.from(JSON.stringify(ref)).toString("base64url");
+}
+
+export function parseMediaID(id: string) {
+  if (!/^[A-Za-z0-9_-]{1,4096}$/.test(id)) throw Error("INVALID_REQUEST");
+  try {
+    const { v, roomid, msgid, local, time } = JSON.parse(Buffer.from(id, "base64url").toString());
+    const valid = (s: unknown): s is string => typeof s === "string" && /^[1-9][0-9]{0,18}$/.test(s) && BigInt(s) <= 9223372036854775807n;
+    if (v === 2 && typeof roomid === "string" && roomid && valid(msgid) && valid(local) && valid(time)) {
+      return { roomid, msgid, local, time };
+    }
+  } catch {}
+  throw Error("INVALID_REQUEST");
+}
+
+export function imageHash(row: AppRow) {
+  const content = decompressField(row.message_content, row.WCDB_CT_message_content);
+  return extractAttr(content, "md5").toLowerCase().match(/^[a-f0-9]{32}$/)?.[0] ?? "";
+}
+
 export function decodeFile(row: AppRow) {
   const content = decompressField(row.message_content, row.WCDB_CT_message_content);
   const app = appMessage(content, row.local_type);
@@ -176,17 +197,17 @@ export function decodeEmoticon(row: AppRow) {
   return emoticonHash(decompressField(row.message_content, row.WCDB_CT_message_content), row.local_type);
 }
 
-function applyEmoticon(result: Record<string, unknown>, content: string, row: RawMessageRow, account: string) {
+function applyEmoticon(result: Record<string, unknown>, content: string, row: RawMessageRow) {
   if (!emoticonHash(content, row.local_type)) {
     result.msgtype = "emotion";
     result.emotion = {};
     return;
   }
   result.msgtype = "image";
-  result.image = { media_id: ["emoticon", mediaScope(account, row.roomid), row.local_id, row.create_time, row.server_id].join(".") };
+  result.image = { media_id: mediaID(row) };
 }
 
-function applyAppMessage(result: Record<string, unknown>, content: string, row: RawMessageRow, account: string): void {
+function applyAppMessage(result: Record<string, unknown>, content: string, row: RawMessageRow): void {
   const app = appMessage(content, row.local_type);
   const { appBlock, title, appType } = app;
   const referBlock = extractTag(appBlock, "refermsg");
@@ -204,15 +225,14 @@ function applyAppMessage(result: Record<string, unknown>, content: string, row: 
   }
 
   if (appType === 8) {
-    applyEmoticon(result, content, row, account);
+    applyEmoticon(result, content, row);
     return;
   }
 
   const file = fileInfo(app);
   if (file) {
-    const media_id = ["file", mediaScope(account, row.roomid), row.local_id, row.create_time, row.server_id].join(".");
     result.msgtype = "file";
-    result.file = { media_id, filename: file.filename, fileext: file.fileext, filesize: file.filesize };
+    result.file = { media_id: mediaID(row), filename: file.filename, fileext: file.fileext, filesize: file.filesize };
     return;
   }
 
@@ -277,9 +297,8 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
       result.text = { content: stripGroupPrefix(content, group) };
       break;
     case 3: {
-      const md5sum = extractAttr(content, "md5").toLowerCase();
       result.msgtype = "image";
-      result.image = { media_id: imageID(account, roomid, row.local_id, row.create_time, md5sum) };
+      result.image = { media_id: mediaID(row) };
       break;
     }
     case 34:
@@ -298,7 +317,7 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
       result.video = {};
       break;
     case 47:
-      applyEmoticon(result, content, row, account);
+      applyEmoticon(result, content, row);
       break;
     case 48:
       result.msgtype = "location";
@@ -310,7 +329,7 @@ export function decodeMessage(row: RawMessageRow, account: string): Record<strin
       };
       break;
     case 49:
-      applyAppMessage(result, content, row, account);
+      applyAppMessage(result, content, row);
       break;
     case 50:
       result.msgtype = "voip";

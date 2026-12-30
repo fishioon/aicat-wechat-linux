@@ -72,14 +72,6 @@ export async function outgoingAttachment(target: string, attachment: File): Prom
   return { kind: "image", containerPath: output ?? target, contentType: output ? "image/png" : "image/" + format };
 }
 
-export function mediaScope(account: string, roomid: string) {
-  return createHash("sha256").update(account).update("\0").update(roomid).digest("hex");
-}
-
-export function imageID(account: string, roomid: string, localID: bigint, time: bigint, md5: string) {
-  return [mediaScope(account, roomid), localID, time, /^[a-f0-9]{32}$/.test(md5) ? md5 : ""].join(".");
-}
-
 export function resourceMD5(data?: Buffer | null) {
   if (!data) return "";
   const marker = Buffer.from([0x12, 0x22, 0x0a, 0x20]);

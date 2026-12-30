@@ -150,7 +150,10 @@ Bun.serve = (opts) => {
       port: 0,
       hostname: "127.0.0.1",
       fetch(request: Request, server: Bun.Server<unknown>) {
-        if (new URL(request.url).searchParams.get("media_id")?.endsWith("." + pendingID)) {
+        const params = new URL(request.url).searchParams;
+        const ref = params.get("media_id");
+        if (ref && params.has("roomid")) return new Response(null, { status: 400 });
+        if (ref && JSON.parse(Buffer.from(ref, "base64url").toString()).msgid === String(pendingID)) {
           setTimeout(() => fs.writeFileSync(path.join(month, "README(1).md"), body), 250);
         }
         return handler.call(server, request, server);

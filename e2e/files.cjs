@@ -73,7 +73,7 @@ runE2E(
         "上传完成替换消息 ID、延迟落盘后，模拟 Agent 经 MCP 读到同名同大小文件的正确原件和中文文件，将末尾随机值回传原群",
       );
       check("从本地消息子类型识别文件，经资源表校验二进制原件，字节保持一致");
-      check("拒绝跨群媒体引用、路径穿越、符号链接、缺失摘要和超限文件");
+      check("转交后仍能读取来源群原件，拒绝会话与消息不匹配的引用、路径穿越、符号链接、缺失摘要和超限文件");
       if (mode === "media") check("Agent 经 MCP 读取 1080×3430 长图、两类三帧 WXGF 表情和字节不变的 GIF");
       await wait(() => read("codex-trace.jsonl").includes("turn/completed"));
       await shot("files");

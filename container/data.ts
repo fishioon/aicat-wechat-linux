@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { decodeEmoticon, decodeFile, decodeMessage, toRoom, type AppRow, type RawContactRow, type RawMessageRow } from "./decode";
-import { fetchEmoticon, fetchFile, fetchImage, hasFullImage, mediaScope, resourceMD5 } from "./media";
+import { decodeEmoticon, decodeFile, imageHash, parseMediaID, decodeMessage, toRoom, type AppRow, type RawContactRow, type RawMessageRow } from "./decode";
+import { fetchEmoticon, fetchFile, fetchImage, hasFullImage, resourceMD5 } from "./media";
 import { readRows } from "./wx-db-proxy";
 import { checkMainWindow } from "./wx-send";
 
@@ -309,12 +309,9 @@ export async function openAccount(expected: string | null) {
   }
 
   function resolveAttachment(id: string) {
-    const match = /^(file|emoticon)\.([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.(\d{1,19})$/.exec(id);
-    if (!match) throw Error("INVALID_REQUEST");
-    const [, kind, scope, localID, time, serverID] = match;
-    const contact = enabledContacts().find((row) => mediaScope(account, row.username) === scope);
-    if (!contact || !containerAllows(contact.username, contact.remark)) throw Error("MEDIA_UNAVAILABLE");
-    const roomid = contact.username;
+    const { roomid, local, time, msgid } = parseMediaID(id);
+    const contact = room(roomid);
+    if (!contact || !containerAllows(roomid, contact.remark)) throw Error("MEDIA_UNAVAILABLE");
     const table = "Msg_" + createHash("md5").update(roomid).digest("hex");
     for (const shard of fs.readdirSync(path.join(dir, "message")).filter(isMessageShard)) {
       const rel = "message/" + shard;
@@ -322,33 +319,28 @@ export async function openAccount(expected: string | null) {
       const row = query<AppRow>(
         rel,
         `SELECT server_id, local_type, message_content, WCDB_CT_message_content FROM [${table}]
-          WHERE local_id=? AND create_time=? AND (local_type & 4294967295) IN (47,49)`,
-        [BigInt(localID), BigInt(time)],
+          WHERE local_id=? AND create_time=? AND (local_type & 4294967295) IN (3,47,49)`,
+        [BigInt(local), BigInt(time)],
       )[0];
       if (!row) continue;
-      if (kind === "emoticon") {
-        if (String(row.server_id) !== serverID) continue;
+      const type = Number(row.local_type & 0xffffffffn);
+      if (String(row.server_id) === msgid) {
+        if (type === 3) return { roomid, hashes: imageHashes(roomid, local, time, imageHash(row)) };
         const hash = decodeEmoticon(row);
-        if (hash) return { hash, time: Number(time) };
-        continue;
+        if (hash) return { roomid, hash, time: Number(time) };
       }
-      if ((row.local_type & 0xffffffffn) !== 49n) continue;
+      if (type !== 49) continue;
       const file = decodeFile(row);
-      if (!file || (String(row.server_id) !== serverID && file.replaces !== serverID)) continue;
-      if (!file.md5) file.md5 = resourceHash(roomid, localID, time, 49);
-      return file;
+      if (!file || (String(row.server_id) !== msgid && file.replaces !== msgid)) continue;
+      if (!file.md5) file.md5 = resourceHash(roomid, local, time, 49);
+      return { roomid, file };
     }
     throw Error("MEDIA_UNAVAILABLE");
   }
 
-  function resolveImageTarget(id: string) {
-    const match = /^([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.([a-f0-9]{32})?$/.exec(id);
-    if (!match) return null;
-    const [, scope, localID, time, md5] = match;
-    const roomid = enabledContacts().find((row) => mediaScope(account, row.username) === scope)?.username;
-    if (!roomid) return null;
+  function imageHashes(roomid: string, localID: string, time: string, md5: string) {
     let hash = "";
-    const hashes = () => {
+    return () => {
       try {
         hash ||= resourceHash(roomid, localID, time, 3);
       } catch (error) {
@@ -356,38 +348,25 @@ export async function openAccount(expected: string | null) {
       }
       return [...new Set([md5, hash].filter(Boolean))];
     };
-    return { roomid, hashes };
   }
 
   function hasImage(id: string): boolean {
-    const target = resolveImageTarget(id);
-    if (!target) return false;
-    return hasFullImage(path.dirname(dir), target.roomid, target.hashes());
+    const target = resolveAttachment(id);
+    return !target.hashes || hasFullImage(path.dirname(dir), target.roomid, target.hashes());
   }
 
   async function media(id: string, signal: AbortSignal, openChat?: (term: string) => Promise<void>) {
-    if (id.startsWith("file.") || id.startsWith("emoticon.")) {
-      signal.throwIfAborted();
-      const target = resolveAttachment(id);
-      const result = "hash" in target
-        ? await fetchEmoticon(path.dirname(dir), target.time, target.hash)
-        : { data: await fetchFile(path.dirname(dir), target, signal), filename: target.filename };
-      if ((await session())?.dir !== dir) throw Error("WECHAT_ACCOUNT_CHANGED");
-      return result;
-    }
-    if (!/^([a-f0-9]{64})\.(\d{1,19})\.(\d{1,12})\.([a-f0-9]{32})?$/.test(id)) throw Error("INVALID_REQUEST");
-    const target = resolveImageTarget(id);
-    if (!target) throw Error("MEDIA_UNAVAILABLE");
-    const { roomid, hashes } = target;
-    const result = await fetchImage(
-      path.dirname(dir),
-      roomid,
-      hashes,
-      signal,
-      openChat
-        ? {
+    signal.throwIfAborted();
+    const target = resolveAttachment(id);
+    const { roomid } = target;
+    const root = path.dirname(dir);
+    const result = target.file
+      ? { data: await fetchFile(root, target.file, signal), filename: target.file.filename }
+      : target.hash
+        ? await fetchEmoticon(root, target.time, target.hash)
+        : await fetchImage(root, roomid, target.hashes!, signal, openChat ? {
             onNeedTrigger: async () => {
-              let term = "";
+              let term: string;
               try {
                 term = recipient(roomid);
               } catch {
@@ -395,9 +374,7 @@ export async function openAccount(expected: string | null) {
               }
               await openChat(term);
             },
-          }
-        : undefined,
-    );
+          } : undefined);
     if ((await session())?.dir !== dir) throw Error("WECHAT_ACCOUNT_CHANGED");
     return result;
   }

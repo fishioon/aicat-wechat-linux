@@ -26,8 +26,17 @@ require("node:readline")
     emit({ id, result: { turn: { id: "file-turn" } } });
     const history = fs.readFileSync(path.join(room, "context/messages.log"), "utf8").trim().split("\n").map(JSON.parse);
     const other = fs.readFileSync(path.join(__dirname, "other-id"), "utf8");
-    const denied = await callTool(++seq, "messages_get_media", { media_id: other }, headers);
+    const ref = JSON.parse(Buffer.from(other, "base64url").toString());
+    assert.deepEqual(Object.keys(ref).sort(), ["local", "msgid", "roomid", "time", "v"]);
+    assert.equal(ref.v, 2);
+    assert.equal(ref.roomid, "other@chatroom");
+    const forged = Buffer.from(JSON.stringify({ ...ref, roomid: "files@chatroom" })).toString("base64url");
+    const denied = await callTool(++seq, "messages_get_media", { media_id: forged }, headers);
     assert(denied.payload.result?.isError);
+    const forwarded = await callTool(++seq, "messages_get_media", { media_id: other }, headers);
+    const original = content(forwarded.payload);
+    assert.equal(original.filename, "README.md");
+    const otherBytes = fs.readFileSync(path.join(room, original.path));
     const results = [];
     for (const { file } of history.filter((m) => m.file)) {
       const { payload } = await callTool(++seq, "messages_get_media", { media_id: file.media_id }, headers);
@@ -43,6 +52,7 @@ require("node:readline")
       assert.equal(media.filename, file.filename);
       const bytes = fs.readFileSync(path.join(room, media.path));
       assert.equal(bytes.length, file.filesize);
+      if (file.filename === "README.md") assert.notDeepEqual(bytes, otherBytes);
       if (file.filename === "原件.bin") results.push(bytes.toString("hex"));
       else results.push(bytes.toString().split("\n").at(-1));
     }
